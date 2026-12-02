@@ -1,3 +1,134 @@
+## 2026-12-02 — Phase 2 in progress: bounded conversational references
+
+Latest text+mute response is unavailable in server logs; API duration 102.4s.
+Routing supports the union and native mute propagates to linked audio. Confirmed
+application gap: partially fulfilled plans could be reported as success. Added
+conservative final-state postconditions before commit; no automatic extra call.
+Added six-turn provider-scoped history of committed stable IDs (not draft plans),
+current-scene reference validation, deterministic follow-up rewriting and selective
+reference metadata. Independent requests omit history. Deleted/ambiguous references
+ask for clarification. Existing native transactions/conflict check remain intact.
+VERIFIED: 79 tests and TypeScript pass, including the exact text+mute route,
+atomic missing-action rejection, follow-up IDs, deleted/undo/redo references,
+independent commands and bounded history. Controlled browser regression passed:
+portrait-in-landscape layout, motion, mute, undo/redo and decoded WebCodecs export.
+Final production build running. No live Qwen requests; manual interpretation
+verification remains. Report: docs/ai-audit/2026-12-02-conversation.md.
+
+## 2026-12-02 — Focused Phase 1 conflict/latency investigation
+
+Implemented optional-property conflict comparison (absent equals undefined only),
+first-changed-field diagnostics, and bounded development session telemetry (100
+metadata events, no prompt/response/media values). Genuine changed properties,
+media replacement, timing, keyframes and composition dimensions remain protected.
+Latest manual failure cannot be attributed exactly: previous conflict logs did
+not identify fields. Playback/selection are excluded from document snapshots.
+Recovered actual Ollama journal timing: 7B CPU mute took ~66s: 9.3s cold load,
+37.0s prompt/611 tokens, 19.35s generation/71 tokens; one call, not retries.
+VERIFIED: 74 tests and TypeScript pass. No live inference; no Phase 2 changes.
+Report: docs/ai-audit/2026-12-02-conflicts.md. Historical conflict cause remains
+unproven; repeat manually and inspect the new changedField diagnostic if needed.
+
+## 2026-12-02 — Phase 1 routing complete; manual inference testing next
+
+VideoEditor only. Added conservative deterministic intent routing and context
+projection; existing native executor, layout/drawing compilers and state/history
+architecture unchanged. Registry-backed action/field subsets, relevant instruction
+sections and selected/reference/linked-audio context now replace the full prompt
+for recognized commands. Multi-step requests combine tools. Unknown/relational/
+negative/named-target ambiguity uses full fallback. Missing explicit selection or
+matching media returns clarification without Ollama. Model-chosen inspect and
+repair restore the full original scene/tools within the existing two-call/180s
+budget; no mandatory extra inference and no new dependencies.
+
+FINAL VERIFIED: 71 tests, TypeScript, production build (existing ONNX warnings),
+mocked API single-call execution, zero-call clarification and bounded full-context
+lookup. Saved real Qwen mute replay accepted the narrowed schema and executed
+without shifting timeline. Production controlled-response browser regressions
+passed: responsive title/animation/mute, undo/redo, chroma/trim/video motion and
+actual decoded WebCodecs exports. Browser tests mock model transport; API routing
+is tested separately with mocked Ollama. No fresh model inference was performed.
+
+Offline nine-layer fixture: mute prompt 6508→1637 chars, text+mute 6526→3357;
+schemas 23710→1301/3698. Preparation ~1–1.3ms; these are character counts and CPU
+preparation timings, NOT demonstrated inference speed/accuracy improvements.
+Router is deliberately conservative/English-oriented; unknown subject drawings,
+typos or richer language may retain full context. Qwen interpretation remains
+unverified and prior drawing/layout weaknesses are not claimed solved.
+
+Report: docs/ai-audit/2026-12-02-routing.md
+Evidence: docs/ai-audit/artifacts/2026-12-02-routing/
+Offline benchmark: node tests/ai-routing-bench.mjs (no HTTP/model calls).
+Dev editor running at http://localhost:3000/editor; temporary production test
+server stopped. Next: user manual Qwen tests, compare prepared route/size metrics
+and actual inference/canvas behavior. No SVG/conversation rewriting implemented.
+
+## 2026-11-30 — Layout axis schema complete; ready for supervised manual testing
+
+Worked only in VideoEditor and preserved all earlier uncommitted changes. Recovered
+and finished the November 27 model-facing layout change: separate vertical
+(top/middle/bottom) and horizontal (left/center/right) choices are strictly validated
+and resolved into the existing native anchor format. Old anchor payloads and saved
+native text layers remain compatible. Explicit size/position/alignment and motion
+instructions survive translation; geometry/font fitting remains deterministic in
+the existing compiler. No prompt matching, new dependencies, renderer rewrite,
+additional inference calls or change to the 180-second deadline.
+
+FINAL VERIFIED November 30: 65/65 unit tests, TypeScript, production build. Existing
+ONNX dynamic-dependency build warnings remain. Production browser test using the
+NEW axis response passed: portrait media inside landscape composition, correctly
+sized top title, visible left-to-right motion, video mute, atomic undo/redo and
+actual decoded WebCodecs export. Legacy video chroma/trim/mute/motion/timeline,
+history and decoded export regression passed. Drawing compiler shared pivot
+regression passed at five rendered frames, with Canvas/Offscreen equality.
+Prior 10-case/80-frame aspect-ratio evidence retained; not needlessly repeated.
+No regression found in these tested paths.
+
+ZERO live Qwen calls this increment. Latest real evidence is still November 26:
+first 3B call 142.91s rejected conflicting motion; follow-up 164.43s committed
+animated text/mute but incorrectly chose center-left. New two-axis model
+interpretation is UNVERIFIED. Do not claim autonomous editing reliability or a
+speed improvement. No new live benchmark should run unless requested.
+
+Development server available at http://localhost:3000/editor. Production test
+server is stopped after checks. Manual testing can proceed; review actual output.
+Report (including limits, exact files and manual prompts):
+docs/ai-audit/2026-11-26-layout.md
+Final logs/frames/MP4/verification.json:
+docs/ai-audit/artifacts/2026-11-30-layout/
+
+## 2026-11-20 — CPU inference optimization verified; model semantics still limited
+
+Recovered the previous uncommitted work and completed verification in VideoEditor
+only. Preserved compact instructions (~58% smaller in controlled comparison),
+unchanged response schema/native architecture, and 180s timeout. Qwen2.5:3b is
+installed alongside 7b. Added request-lifecycle timing through native commit.
+
+Saved real 3B browser position test had already completed: 32.12s, 1181 input /
+70 output tokens, one call, X=40 correctly rendered, undo/redo passed. Did not
+repeat it or run any new inference after resuming. Same-schema earlier benchmarks:
+3B/7B mute correct in 10.39/15.28s; motion incorrect in 55.71/101.64s. Real 7B
+browser motion 93.22s still clipped foreground. Both produced valid JSON, which
+is not proof of correct intent. Neither is dependable for open-ended AI editing.
+
+Confirmed X/Y keyframes are offsets from base position, unlike static X/Y.
+Compact prompt now gives the calculation and fixed-scale/unrotated-video bounds.
+Strengthened deterministic browser regression with scaled video, nonzero base,
+edge-to-edge motion, stable foreground area, playback and unchanged timeline/audio.
+Fixed test synchronization with automatic playback; renderer unchanged.
+
+FINAL VERIFIED: TypeScript, 56/56 tests, production build; Canvas motion/history,
+cancellation/timeout recovery; imported-video chroma/trim/mute/motion and decoded
+WebCodecs MP4 export. No regression found in tested editor paths. Existing ONNX
+build warnings remain. Dev server restarted on localhost:3000; production test
+server stopped after verification. No model calls running from this increment.
+
+Full findings/raw outputs/timings/frames: docs/ai-audit/2026-11-20-inference.md and
+its artifacts directory. Recommend 3B for faster supervised simple edits on this
+CPU; keep 7B available. Safe to keep optimizations experimentally, not ready for
+reliable everyday autonomous editing/drawing. Next work, only if requested: target
+semantic correctness; do not rerun expensive cat/smiley benchmarks or increase timeout.
+
 ## 2026-11-19 — Canvas movement and bounded AI lifecycle
 
 Model-facing moveOnTimeline now explicitly means scheduling; native move remains

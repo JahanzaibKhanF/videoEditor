@@ -77,11 +77,11 @@ export function measureTextBlock(
   maxW: number,
   isBold?: boolean,
   isItalic?: boolean,
-): { width: number; height: number; lines: number } {
+): { width: number; height: number; lines: number; overflow: boolean } {
   const ctx = getMeasureCtx();
   const lineH = fontSize * (lineHeight || 1.2);
   if (!ctx || maxW <= 0) {
-    return { width: Math.max(1, maxW), height: Math.max(lineH, fontSize * 1.4), lines: 1 };
+    return { width: Math.max(1, maxW), height: Math.max(lineH, fontSize * 1.4), lines: 1, overflow: false };
   }
   ctx.font = `${isItalic ? "italic" : "normal"} ${isBold ? "bold" : "normal"} ${fontSize}px "${fontFamily ?? "Arial"}", sans-serif`;
   const lines = wrapTextLines(ctx, text && text.length ? text : " ", maxW);
@@ -94,5 +94,6 @@ export function measureTextBlock(
     width: Math.min(maxW, Math.ceil(widest + pad)),
     height: Math.ceil(Math.max(lineH, lines.length * lineH) + fontSize * 0.18),
     lines: lines.length,
+    overflow: widest > maxW,
   };
 }

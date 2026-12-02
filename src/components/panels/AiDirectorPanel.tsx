@@ -3,8 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import { Sparkles, Play, Square, Loader2, Undo2, RefreshCw } from "lucide-react";
 import { useAppDetailsContext, useEngineControls } from "../../context/useAppContext";
-import { applyPlan, executeEditorPlan, sceneForModel, sameEditorDocument, type EditorDocument, type EditorPlan } from "../../utils/ai/editorPlan";
-import { LocalDirector, type LocalProgress } from "../../utils/ai/localDirector";
+import { applyPlan, executeEditorPlan, sceneForModel, editorDocumentDifference, type EditorDocument, type EditorPlan } from "../../utils/ai/editorPlan";
+import { LocalDirector, recordDirectorMetric, type LocalProgress } from "../../utils/ai/localDirector";
+import { rememberEdit, resolveConversation, assertRequestedOutcomes } from "../../utils/ai/conversation";
+import type { DirectorInput } from "../../utils/ai/editorProtocol";
 import { PanelShell, PanelHeader, PanelBody } from "../ui/Panel";
 
 const EXAMPLES = [
@@ -56,7 +58,7 @@ export default function AiDirectorPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [autoApply, setAutoApply] = useState(true);
-  const [result, setResult] = useState<{ plan: EditorPlan; before: typeof current.current; applied: boolean } | null>(null);
+  const [result, setResult] = useState<{ plan: EditorPlan; before: typeof current.current; applied: boolean; input: DirectorInput } | null>(null);
   const [playRequest, setPlayRequest] = useState(0);
   const request = useRef<AbortController | null>(null);
 
@@ -77,16 +79,26 @@ export default function AiDirectorPanel() {
     return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); };
   }, [playRequest]);
 
-  const commit = (plan: EditorPlan, before: typeof current.current) => {
+  const commit = (plan: EditorPlan, before: typeof current.current, input: DirectorInput) => {
     const latest = current.current;
     if (latest.activeTemplate) throw new Error("Finish placing your template's media before applying AI edits.");
-    if (!sameEditorDocument(before.doc, latest.doc) || before.canvas.width !== latest.canvas.width || before.canvas.height !== latest.canvas.height) {
+    const changedField = editorDocumentDifference(before.doc, latest.doc)
+      ?? editorDocumentDifference(before.canvas, latest.canvas, "canvas");
+    if (changedField) {
+      recordDirectorMetric({ stage: "conflict", changedField });
       throw new Error("Your scene changed while AI was working. Nothing was applied. Generate again using the current scene.");
     }
+    const applyStarted = performance.now();
     const next = executeEditorPlan(latest.doc, plan, latest.canvas);
+    assertRequestedOutcomes(input, plan, latest.doc, next);
     engineRef.current.pause();
     app.applyAiDocument(next);
-    setResult({ plan, before, applied: true });
+    app.aiConversation.current = rememberEdit(app.aiConversation.current, input.prompt, latest.doc, next);
+    if (process.env.NODE_ENV === "development") {
+      recordDirectorMetric({ stage: "commit", executeAndDispatchMs: performance.now() - applyStarted });
+      requestAnimationFrame(() => requestAnimationFrame(() => recordDirectorMetric({ stage: "paint", elapsedMs: performance.now() - applyStarted })));
+    }
+    setResult({ plan, before, applied: true, input });
     setNotice(`Applied ${plan.operations.length} edits. Every layer is editable; Undo restores your scene.`);
     setPlayRequest(n => n + 1);
   };
@@ -99,14 +111,18 @@ export default function AiDirectorPanel() {
     setProgress({ label: "Preparing your creative assistant…" });
     try {
       director.current ??= new LocalDirector();
-      const plan = await director.current.generate({
-        model, prompt, scene: sceneForModel(before.doc), canvas: before.canvas, totalTime: before.doc.totalTime, playhead: app.currentTime,
-        selectedIds,
-      }, controller.signal, setProgress, plan => { applyPlan(before.doc, plan, before.canvas); });
+      const resolved = resolveConversation({ prompt, scene: sceneForModel(before.doc, before.canvas), canvas: before.canvas,
+        totalTime: before.doc.totalTime, playhead: app.currentTime, selectedIds }, app.aiConversation.current);
+      recordDirectorMetric({ stage: "conversation", reason: resolved.reason, historyTurns: app.aiConversation.current.length,
+        referenceCount: resolved.input.references?.length ?? 0 });
+      if (resolved.clarification) throw new Error(resolved.clarification);
+      const input = resolved.input;
+      const plan = await director.current.generate({ ...input, model }, controller.signal, setProgress, plan => { applyPlan(before.doc, plan, before.canvas); });
       if (controller.signal.aborted) return;
-      executeEditorPlan(before.doc, plan, before.canvas); // Validate and reject unchanged/unsupported plans before committing.
-      if (autoApply) { setProgress({ label: "Applying validated edits…" }); commit(plan, before); }
-      else { setResult({ plan, before, applied: false }); setNotice("Validated proposal — not applied. Apply it to preview."); }
+      const proposed = executeEditorPlan(before.doc, plan, before.canvas);
+      assertRequestedOutcomes(input, plan, before.doc, proposed);
+      if (autoApply) { setProgress({ label: "Applying validated edits…" }); commit(plan, before, input); }
+      else { setResult({ plan, before, applied: false, input }); setNotice("Validated proposal — not applied. Apply it to preview."); }
     } catch (err) {
       setError(controller.signal.aborted ? "Generation stopped. Your project was not changed." : (err as Error).message);
     } finally { request.current = null; setBusy(null); }
@@ -127,6 +143,9 @@ export default function AiDirectorPanel() {
           {timelineLayers.length > 50 && <p>Showing the first 50 layers.</p>}
           <p className="mt-1">Use these labels to refer to a layer. Linked audio is included with its video; the assistant cannot see or hear media content.</p>
         </details>
+        <p className="text-[11px] text-ink-muted">Follow up on your recent edits, for example “make it bigger”.
+          <button type="button" disabled={!!busy} className="ml-2 underline disabled:opacity-50" onClick={() => { app.aiConversation.current = []; setNotice("Conversation cleared. Your scene is unchanged."); }}>Clear conversation</button>
+        </p>
         <div className="space-y-2">
           <label htmlFor="ai-prompt" className="text-xs font-semibold text-ink-primary">What would you like to make?</label>
           <div className="relative">
@@ -160,7 +179,7 @@ export default function AiDirectorPanel() {
         {result && <div className="space-y-3 rounded-xl border border-studio-border p-3">
           <p className="text-xs leading-relaxed text-ink-primary">{result.applied ? result.plan.summary : "Proposed edits have not been applied yet."}</p>
           {!!result.plan.operations.length && <div className="flex gap-2">
-            {!result.applied ? <button type="button" className={control} onClick={() => { try { commit(result.plan, result.before); } catch (err) { setError((err as Error).message); } }}>Apply & play</button> : <>
+            {!result.applied ? <button type="button" className={control} onClick={() => { try { commit(result.plan, result.before, result.input); } catch (err) { setError((err as Error).message); } }}>Apply & play</button> : <>
               <button type="button" className={`${control} flex gap-1 items-center justify-center`} onClick={() => setPlayRequest(n => n + 1)}><Play size={12} />Replay</button>
               <button type="button" className={`${control} flex gap-1 items-center justify-center`} onClick={() => { engineRef.current.pause(); app.undo(); setResult(null); setNotice("Undid the latest edit."); }}><Undo2 size={12} />Undo</button>
             </>}

@@ -38,3 +38,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# AI Director generated audit artifacts
+/docs/ai-audit/artifacts/**
+
+# Preserve required benchmark fixture
+!/docs/ai-audit/artifacts/2026-11-20-inference/
+!/docs/ai-audit/artifacts/2026-11-20-inference/qwen2.5-3b-mute.json

@@ -32,6 +32,7 @@ export interface KeyframeTrack {
 export interface TextDetails {
   id: string;
   text: string;
+  textAlign?: "left" | "center" | "right";
   textX: number;
   textY: number;
   width: number;
@@ -353,6 +354,7 @@ export interface RenderJob {
 }
 
 export interface AppContextType {
+  aiConversation: React.MutableRefObject<import("../utils/ai/conversation").ConversationTurn[]>;
   previewScale: number | null;
   setPreviewScale: React.Dispatch<React.SetStateAction<number | null>>;
   timelineZoom: number;

@@ -1,3 +1,4 @@
+import { layoutReference, compileTextLayout, type TextLayout } from "./textLayout";
 import type { AudioDetails, BlurDetails, BrushDetails, ClipDetails, ClipEffectDetails, ImageDetails, LayerOrder, ShapeDetails, TextDetails } from "../../types/types";
 
 export interface EditorDocument {
@@ -40,7 +41,7 @@ const grading = obj({ brightness: num(0, 3), contrast: num(0, 3), saturation: nu
 export const FIELD_SCHEMAS: Record<string, Record<string, Schema>> = {
   shape: { ...common, ...xy, kind: choice("rectangle", "ellipse", "polygon"), fill: color, stroke: color, strokeWidth: num(0, 100), sides: { type: "integer", minimum: 3, maximum: 12 } },
   brush: { ...common, ...xy, drawDuration: num(0.05, 3600), smooth: bool, closed: bool, fill: color, points: list(obj({ x: num(0, 1), y: num(0, 1) }, ["x", "y"]), 256, 2), color, strokeWidth: num(1, 100) },
-  text: { ...common, text: str(2000), textX: position, textY: position, fontSize: num(8, 600), lineHeight: num(0.5, 4),
+  text: { ...common, textAlign: choice("left", "center", "right"), text: str(2000), textX: position, textY: position, fontSize: num(8, 600), lineHeight: num(0.5, 4),
     fontFamily: choice("Inter", "Arial", "Space Grotesk", "Anton", "Bebas Neue", "Oswald", "Permanent Marker", "Caveat", "Archivo Black", "Righteous", "Bangers"),
     textColor: color, backgroundColor: color, isBold: bool, isItalic: bool, isUnderline: bool,
     shadowColor: color, shadowBlur: num(0, 100), shadowOffsetX: num(-100, 100), shadowOffsetY: num(-100, 100),
@@ -58,6 +59,7 @@ const FIELD_HELP: Record<string, string> = {
   width: "Bounding-box width in canvas pixels.", height: "Bounding-box height in canvas pixels.",
   x: "Base left position in canvas pixels; animation x is an offset from this position.",
   y: "Base top position in canvas pixels; positive y goes down.",
+  textAlign: "Horizontal alignment of each wrapped line inside the text box: left, center or right.",
   textX: "Text box left position in canvas pixels.", textY: "Text box top position in canvas pixels.",
   imageX: "Image left position in canvas pixels.", imageY: "Image top position in canvas pixels.",
   rotation: "Base rotation in degrees.", opacity: "Visibility: 0 is invisible, 1 is fully opaque.",
@@ -150,11 +152,18 @@ export function editorCapabilityRegistry() {
   return { actions: EDIT_ACTIONS, layers: FIELD_SCHEMAS, unavailable: UNAVAILABLE_AI_CAPABILITIES };
 }
 
+export const TEXT_LAYOUT_SCHEMA: Schema = obj({
+  relativeTo: { ...str(100), description: "canvas or an existing video/image ID. Never infer selected media from an unrelated mute/edit instruction." },
+  anchor: choice("top-left", "top-center", "top-right", "center-left", "center", "center-right", "bottom-left", "bottom-center", "bottom-right"),
+  margin: num(0, .25), motion: choice("none", "left-to-right", "right-to-left", "top-to-bottom", "bottom-to-top"),
+  duration: num(.1, 3600), allowOffscreen: bool,
+}, ["relativeTo", "anchor"]);
+
 export const PLAN_SCHEMA: Schema = obj({
   version: { type: "integer", enum: [1], title: "Protocol version", description: "Use version 1 for native editor operations." }, summary: { ...str(500), title: "Outcome or clarification", description: "Describe actual edits, or ask a specific question with operations empty when essential details are missing." },
   operations: list({ anyOf: Object.entries(FIELD_SCHEMAS).map(([layer, fields]) => obj({
     action: choice(...Object.keys(EDIT_ACTIONS)),
-    layer: choice(layer), targetId: str(100), values: obj(fields),
+    layer: choice(layer), targetId: str(100), values: obj(fields), ...(layer === "text" ? { layout: TEXT_LAYOUT_SCHEMA } : {}),
     at: time, sourceStart: time, sourceEnd: time,
   }, ["action", "layer"])) }, 80),
 }, ["version", "summary", "operations"]);
@@ -197,7 +206,7 @@ export function validateSchema(value: unknown, schema: Schema, path = "response"
 }
 
 type Layer = keyof typeof FIELD_SCHEMAS;
-type Operation = { action: string; layer: Layer; targetId?: string; values?: Record<string, unknown>; at?: number; sourceStart?: number; sourceEnd?: number };
+type Operation = { layout?: TextLayout; action: string; layer: Layer; targetId?: string; values?: Record<string, unknown>; at?: number; sourceStart?: number; sourceEnd?: number };
 export interface EditorPlan { version: 1; summary: string; operations: Operation[] }
 const collection: Record<string, keyof EditorDocument> = { shape: "shapes", brush: "brushes", text: "texts", image: "images", blur: "blurs", video: "clips", audio: "audio" };
 const EASES: Record<string, unknown> = { linear: [0, 0, 1, 1], smooth: [0.33, 0, 0.67, 1], easeIn: [0.42, 0, 1, 1], easeOut: [0, 0, 0.58, 1], easeInOut: [0.42, 0, 0.58, 1], hold: "hold" };
@@ -258,7 +267,9 @@ export function applyPlan(doc: EditorDocument, plan: EditorPlan, canvas: { width
   validateSchema(plan, PLAN_SCHEMA);
   const next: EditorDocument = { ...doc, clips: [...doc.clips], texts: [...doc.texts], images: [...doc.images], blurs: [...doc.blurs], shapes: [...doc.shapes], brushes: [...doc.brushes], audio: [...doc.audio], effects: [...doc.effects] };
   let z = Math.min(0, ...[...doc.clips, ...doc.texts, ...doc.images, ...doc.blurs, ...doc.shapes, ...doc.brushes].map(l => l.zIndex ?? 0));
+  const layouts = new Map<string, { layout: TextLayout; explicit: Record<string, unknown> }>();
   for (const op of plan.operations) {
+    if (op.layout && (op.layer !== "text" || !["add", "update"].includes(op.action))) throw new Error("Text layout is only available when adding or updating text.");
     if (!EDIT_ACTIONS[op.action]?.layers.includes(op.layer)) throw new Error(`Unsupported ${op.action} operation for ${op.layer}. No changes were applied.`);
     const field = collection[op.layer];
     // Heterogeneous collections are narrowed and validated by the layer schema above.
@@ -287,11 +298,12 @@ export function applyPlan(doc: EditorDocument, plan: EditorPlan, canvas: { width
       }
       checkWindow(added, op.layer);
       rows.push(added);
+      if (op.layout) layouts.set(added.id, { layout: op.layout, explicit: op.values ?? {} });
     } else {
       if (index === -1) throw new Error(`The ${op.layer} layer no longer exists. Generate again for the current scene.`);
       const original = rows[index];
       if (op.action === "update") {
-        if (!Object.keys(values).length || op.at !== undefined || op.sourceStart !== undefined || op.sourceEnd !== undefined) throw new Error("An update needs supported properties only.");
+        if ((!Object.keys(values).length && !op.layout) || op.at !== undefined || op.sourceStart !== undefined || op.sourceEnd !== undefined) throw new Error("An update needs supported properties only.");
         const updated = { ...original, ...values };
         if (Array.isArray(values.keyframes) && values.keyframes.length) {
           const replacements = new Set(values.keyframes.map(track => track.prop));
@@ -299,6 +311,8 @@ export function applyPlan(doc: EditorDocument, plan: EditorPlan, canvas: { width
         }
         checkWindow(updated, op.layer);
         rows[index] = updated;
+        const pending = layouts.get(original.id);
+        if (op.layout || pending) layouts.set(original.id, { layout: op.layout ?? pending!.layout, explicit: { ...pending?.explicit, ...op.values } });
         if (op.layer === "video" && typeof values.muted === "boolean") next.audio = next.audio.map(a => a.clipId === original.id ? { ...a, muted: values.muted as boolean } : a);
       } else {
         if (Object.keys(values).length) throw new Error("Only add/update accept properties.");
@@ -356,6 +370,15 @@ export function applyPlan(doc: EditorDocument, plan: EditorPlan, canvas: { width
   const visuals = [...next.texts, ...next.images, ...next.blurs, ...next.shapes, ...next.brushes];
   if (next.clips.length + visuals.length > 500) throw new Error("This would exceed the AI editor's 500-layer limit.");
   next.totalTime = Math.max(doc.totalTime, ...next.clips.map(c => c.endPosition), ...visuals.map(l => l.endTime), ...next.audio.map(a => a.endTime));
+  // Resolve against the final transaction's media geometry, regardless of whether
+  // a media transform appeared before or after the title in the model's plan.
+  next.texts = next.texts.map(text => {
+    const pending = layouts.get(text.id);
+    if (!pending) return text;
+    const laidOut = compileTextLayout(next, canvas, text, pending.layout, pending.explicit);
+    checkWindow(laidOut, "text");
+    return laidOut;
+  });
   return next;
 }
 function checkWindow(row: Record<string, any>, layer: string) {
@@ -369,7 +392,7 @@ function checkWindow(row: Record<string, any>, layer: string) {
 }
 
 /** Removes media URLs, Files and cloud metadata; only edit-relevant data goes to the assistant. */
-export function sceneForModel(doc: EditorDocument) {
+export function sceneForModel(doc: EditorDocument, canvas?: { width: number; height: number }) {
   const sources = [...new Set(doc.clips.map(c => c.src))];
   return Object.fromEntries(Object.entries(collection).map(([layer, field]) => [layer, (doc[field] as { id: string }[]).map((row, index) => {
     const source = row as Record<string, unknown>;
@@ -386,6 +409,11 @@ export function sceneForModel(doc: EditorDocument) {
       linkedAudioIds: doc.audio.filter(a => a.clipId === row.id).map(a => a.id),
       effects: doc.effects.filter(e => e.clipId === row.id).map(e => ({ type: e.type, startTime: e.startTime, endTime: e.endTime })),
     });
+    if (canvas && (layer === "video" || layer === "image")) {
+      metadata.fitMode = "stored-box"; // source stretches into the native box; viewport zoom is unrelated
+      try { metadata.layoutBounds = layoutReference(doc, canvas, row.id); }
+      catch (err) { metadata.layoutUnavailable = (err as Error).message; }
+    }
     if (layer === "image") metadata.mediaAvailable = !!source.src;
     return { ...Object.fromEntries(keys.filter(k => source[k] !== undefined).map(k => [k, source[k]])), ...metadata };
   })]));
@@ -403,12 +431,28 @@ export function executeEditorPlan(doc: EditorDocument, plan: EditorPlan, canvas:
 /** Ignore immutable no-op array/object replacements, but never ignore changed
  * values or replaced media objects when checking an in-flight AI transaction. */
 export function sameEditorDocument(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  if (Array.isArray(a) || Array.isArray(b)) return Array.isArray(a) && Array.isArray(b)
-    && a.length === b.length && a.every((entry, i) => sameEditorDocument(entry, b[i]));
-  if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return false;
+  return editorDocumentDifference(a, b) === null;
+}
+
+/** First changed field, without logging document contents or private media URLs.
+ * Missing optional properties and explicit undefined have identical editor meaning. */
+export function editorDocumentDifference(a: unknown, b: unknown, path = "document"): string | null {
+  if (Object.is(a, b)) return null;
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return path;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return path + ".length";
+    for (let i = 0; i < a.length; i++) {
+      const difference = editorDocumentDifference(a[i], b[i], `${path}[${i}]`);
+      if (difference) return difference;
+    }
+    return null;
+  }
+  // File/Blob replacements remain conflicts even when their metadata matches.
+  if (Object.getPrototypeOf(a) !== Object.prototype || Object.getPrototypeOf(b) !== Object.prototype) return path;
   const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
-  const keys = Object.keys(left);
-  return keys.length === Object.keys(right).length && keys.every(k => Object.hasOwn(right, k) && sameEditorDocument(left[k], right[k]));
+  for (const key of new Set([...Object.keys(left), ...Object.keys(right)])) {
+    const difference = editorDocumentDifference(left[key], right[key], `${path}.${key}`);
+    if (difference) return difference;
+  }
+  return null;
 }

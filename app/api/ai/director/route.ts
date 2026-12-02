@@ -1,6 +1,6 @@
 import { DIRECTOR_TIMEOUT_MS, DIRECTOR_MAX_CALLS, DIRECTOR_TIMEOUT_MESSAGE } from "../../../../src/utils/ai/directorLimits";
 import { Ollama } from "ollama";
-import { responseSchemaForScene, editorMessages, inspectCapabilities, type DirectorInput, type PlanCorrection } from "../../../../src/utils/ai/editorProtocol";
+import { prepareDirectorRequest, responseSchemaForScene, editorMessages, inspectCapabilities, type DirectorInput, type PlanCorrection } from "../../../../src/utils/ai/editorProtocol";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -34,6 +34,8 @@ export async function POST(request: Request) {
   let sceneInput: DirectorInput;
   let isCorrection = false;
   let budgetMs = DIRECTOR_TIMEOUT_MS;
+  let constructionMs = 0;
+  let routing: ReturnType<typeof prepareDirectorRequest>["metrics"];
   const requestStarted = performance.now();
   try {
     const raw = await request.text();
@@ -44,8 +46,16 @@ export async function POST(request: Request) {
     sceneInput = body.input;
     isCorrection = !!body.correction;
     if (typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)) budgetMs = Math.max(1, Math.min(DIRECTOR_TIMEOUT_MS, body.timeoutMs));
-    messages = editorMessages(body.input, body.correction);
-    format = responseSchemaForScene(body.input, !isCorrection);
+    const constructionStart = performance.now();
+    const prepared = prepareDirectorRequest(body.input, body.correction);
+    messages = prepared.messages;
+    format = prepared.format;
+    routing = prepared.metrics;
+    if (prepared.route.mode === "clarify") {
+      const result = { mode: "edit", version: 1, summary: prepared.route.clarification, operations: [] };
+      return new Response(JSON.stringify({ type: "metrics", stage: "routing", ...routing, inferenceCalls: 0 }) + "\n" + JSON.stringify({ type: "result", text: JSON.stringify(result) }) + "\n", { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+    }
+    constructionMs = performance.now() - constructionStart;
   } catch { return new Response("The editing request is invalid.", { status: 400 }); }
 
   const abort = new AbortController();
@@ -96,25 +106,34 @@ export async function POST(request: Request) {
         emit({ type: "error", message: DIRECTOR_TIMEOUT_MESSAGE });
         finish(); stop();
       }, Math.max(1, budgetMs - (performance.now() - requestStarted)));
+      emit({ type: "metrics", stage: "prepared", ...routing, constructionMs,
+        preflightMs: performance.now() - requestStarted - constructionMs,
+        promptChars: messages.reduce((sum, m) => sum + m.content.length, 0), schemaChars: JSON.stringify(format).length });
       try {
         for (let turn = 0; turn < (isCorrection ? 1 : DIRECTOR_MAX_CALLS); turn++) {
           emit({ type: "status", label: turn ? "Generating edits after tool lookup (call 2 of 2)…" : isCorrection ? "Correcting invalid edit data (final call)…" : "Ollama is loading or reading your request…" });
           const started = performance.now();
+          let firstContentMs: number | undefined;
           const response = await client.chat({ model, messages, stream: true, format,
             keep_alive: "10m", options: { temperature: 0, num_ctx: 8192, num_predict: 4096 } });
+          const ollamaHeadersMs = performance.now() - started;
           let text = "";
           for await (const chunk of response) {
-            if (chunk.done) emit({ type: "metrics", model, correction: isCorrection, call: turn + 1,
+            if (chunk.done) emit({ type: "metrics", stage: "inference", model, firstContentMs, ollamaHeadersMs, correction: isCorrection, call: turn + 1,
               promptChars: messages.reduce((sum, m) => sum + m.content.length, 0), schemaChars: JSON.stringify(format).length,
               wallMs: Math.round(performance.now() - started), loadMs: (chunk.load_duration ?? 0) / 1e6,
               promptMs: (chunk.prompt_eval_duration ?? 0) / 1e6, generationMs: (chunk.eval_duration ?? 0) / 1e6,
-              inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count, doneReason: chunk.done_reason });
+              inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count, tokensPerSecond: chunk.eval_duration ? chunk.eval_count / (chunk.eval_duration / 1e9) : null, doneReason: chunk.done_reason });
             if (chunk.done && chunk.done_reason === "length") {
               emit({ type: "error", message: "The assistant reached its output limit before finishing. Your scene was not changed. Try fewer edits." });
               return;
             }
             const delta = chunk.message.content;
             if (!delta) continue;
+            if (firstContentMs === undefined) {
+              firstContentMs = performance.now() - started;
+              emit({ type: "metrics", stage: "firstContent", firstContentMs, call: turn + 1 });
+            }
             text += delta;
             if (text.length > 100000) throw new Error("The generated edit was too large. Try fewer changes at once.");
             emit({ type: "delta", text: delta });
@@ -129,8 +148,10 @@ export async function POST(request: Request) {
           }
           if (capabilities) {
             if (turn === 1 || isCorrection) throw new Error("The assistant could not finish choosing its tools. Try again.");
+            messages = editorMessages(sceneInput);
             messages.push({ role: "assistant", content: text }, { role: "user", content: `Tool field schemas: ${capabilities}. Return the complete edit for the original request.` });
             format = responseSchemaForScene(sceneInput, false, Object.keys(JSON.parse(capabilities)));
+            emit({ type: "metrics", stage: "routingFallback", routeMode: "fallback", routeReason: "Model requested capability inspection; full original scene restored.", promptChars: messages.reduce((n,m) => n+m.content.length, 0), schemaChars: JSON.stringify(format).length });
             emit({ type: "reset" });
             continue;
           }

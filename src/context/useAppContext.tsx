@@ -31,6 +31,7 @@ export const AppContextProvider = ({ children }: { children: React.ReactNode }) 
   const [isDrawingBrush, setIsDrawingBrush] = useState(false);
   const [brushDraft, setBrushDraft] = useState({ color: "#FF4D6D", strokeWidth: 10, smooth: true, closed: false, fill: "transparent" });
   const [audioDetails, setAudioDetails] = useState<AudioDetails[]>([]);
+  const aiConversation = useRef<import("../utils/ai/conversation").ConversationTurn[]>([]);
   const [layerOrder, setLayerOrder] = useState<LayerOrder[]>([]);
   const [transitionsFrames, setTransitionsFrames] = useState<TransitionFrame[]>([]);
 
@@ -227,6 +228,7 @@ export const AppContextProvider = ({ children }: { children: React.ReactNode }) 
 
   return (
     <AppContext.Provider value={{
+      aiConversation,
       previewScale, setPreviewScale,
       timelineZoom, setTimelineZoom,
       primaryVideoDimensions, setPrimaryVideoDimensions,

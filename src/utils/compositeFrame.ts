@@ -179,7 +179,7 @@ function drawTextLayer(ctx: CanvasRenderingContext2D, text: TextDetails, t: numb
   if (curve !== 0) {
     drawCurvedText(ctx, text.text.replace(/\n/g, " "), curve, hasStroke, tw2, text.isUnderline);
   } else {
-    drawWrappedText(ctx, text.text, -tw2 / 2, -th2 / 2, tw2, text.fontSize * (text.lineHeight ?? 1.2), hasStroke, text.isUnderline);
+    drawWrappedText(ctx, text.text, -tw2 / 2, -th2 / 2, tw2, text.fontSize * (text.lineHeight ?? 1.2), hasStroke, text.isUnderline, text.textAlign);
   }
   ctx.shadowColor = "transparent"; ctx.shadowBlur = 0; ctx.filter = "none";
   ctx.restore();
@@ -529,14 +529,16 @@ function drawUnderline(ctx: CanvasRenderingContext2D, x: number, y: number, widt
   ctx.fillRect(x, y + below + fontSize * 0.04, width, Math.max(1, fontSize / 16));
 }
 
-function drawWrappedText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxW: number, lineH: number, stroke?: boolean, underline?: boolean) {
+function drawWrappedText(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, maxW: number, lineH: number, stroke?: boolean, underline?: boolean, align: "left" | "center" | "right" = "left") {
   const lines = wrapTextLines(ctx, text, maxW);
   let ly = y;
   for (const line of lines) {
     if (line) {
-      if (stroke) ctx.strokeText(line, x, ly);
-      ctx.fillText(line, x, ly);
-      if (underline) drawUnderline(ctx, x, ly, ctx.measureText(line).width);
+      const lineWidth = ctx.measureText(line).width;
+      const lx = x + (align === "center" ? (maxW - lineWidth) / 2 : align === "right" ? maxW - lineWidth : 0);
+      if (stroke) ctx.strokeText(line, lx, ly);
+      ctx.fillText(line, lx, ly);
+      if (underline) drawUnderline(ctx, lx, ly, lineWidth);
     }
     ly += lineH;
   }

@@ -5,6 +5,9 @@ import ts from 'typescript';
 
 async function moduleUrl(file, replacements = {}) {
   let code = ts.transpileModule(await readFile(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  if (code.includes('"./intentRouting"')) code = code.replaceAll("./intentRouting", await moduleUrl("../src/utils/ai/intentRouting.ts", {"./editorPlan": await moduleUrl("../src/utils/ai/editorPlan.ts")}));
+  if (code.includes('"./textLayout"')) code = code.replaceAll("./textLayout", await moduleUrl("../src/utils/ai/textLayout.ts"));
+  if (code.includes('"../measureText"')) code = code.replaceAll("../measureText", await moduleUrl("../src/utils/measureText.ts"));
   if (code.includes('/directorLimits')) {
     const limitsUrl = await moduleUrl('../src/utils/ai/directorLimits.ts');
     code = code.replaceAll('../../../../src/utils/ai/directorLimits', limitsUrl).replaceAll('./directorLimits', limitsUrl);
@@ -626,4 +629,295 @@ test('terminal result settles without waiting for stream closure; final event ne
    const result=await new LocalDirector(100).generate(directorInput,new AbortController().signal,()=>{});assert.deepEqual(result.operations,[]);
   }
  }finally{globalThis.fetch=originalFetch;}
+});
+
+test('compact media prompt retains timeline and coordinate semantics without repeated registry prose', () => {
+ const doc=clipDoc();const input={prompt:'Edit the selected video',canvas,totalTime:10,scene:sceneForModel(doc),selectedIds:['clip-1']};
+ const messages=editorMessages(input),system=messages[0].content,scene=JSON.parse(messages[1].content.slice(7).split('\nRequest:')[0]);
+ assert.ok(messages.reduce((n,m)=>n+m.content.length,0)<6500);
+ assert.match(system,/value=desiredCanvasPosition-basePosition/);assert.match(system,/right is canvas.width-width\*scale/);
+ for(const feature of ['split','trim','chromaKey','colorAdjustments','keyframes','brush','parent'])assert.ok(system.toLowerCase().includes(feature.toLowerCase()));
+ assert.deepEqual(scene.selectedIds,['clip-1']);assert.ok(scene.layers.some(l=>l.id==='clip-1'&&l.sourceEnd===10&&l.timelineEnd===10));
+});
+test('client telemetry separates transport, parse/compile and native validation without extra inference', async () => {
+ const {LocalDirector}=await localDirectorModule(),originalFetch=globalThis.fetch,metrics=[];let calls=0;
+ try{
+  globalThis.fetch=async()=>{calls++;return new Response([{type:'metrics',stage:'prepared',constructionMs:1},{type:'metrics',stage:'inference',inputTokens:100,outputTokens:20,promptMs:20,generationMs:50},{type:'result',text:JSON.stringify(plan([{action:'add',layer:'text',values:{text:'Hi'}}]))}].map(e=>JSON.stringify(e)).join('\n')+'\n');};
+  await new LocalDirector().generate(directorInput,new AbortController().signal,()=>{},p=>applyPlan(empty(),p,canvas),m=>metrics.push(m));
+  assert.equal(calls,1);for(const stage of ['browserHeaders','browserFirstByte','prepared','inference','validation'])assert.ok(metrics.some(m=>m.stage===stage));
+  const measured=metrics.find(m=>m.stage==='validation');assert.ok(measured.parseCompileMs>=0&&measured.validationMs>=0);assert.equal(measured.calls,1);
+ }finally{globalThis.fetch=originalFetch;}
+});
+
+test('layout references use native scaled visible bounds, not viewport zoom or source aspect guesses', async () => {
+ const {layoutReference}=await import(await moduleUrl('../src/utils/ai/textLayout.ts'));
+ const doc=clipDoc();Object.assign(doc.clips[0],{x:450,y:10,width:360,height:640,scale:1,transition:'none'});
+ assert.deepEqual(layoutReference(doc,canvas,'clip-1'),{x:450,y:10,width:360,height:640,start:0,end:10});
+ Object.assign(doc.clips[0],{x:-50,y:0,width:400,height:300,scale:2});
+ assert.equal(layoutReference(doc,canvas,'clip-1').width,750);
+ doc.clips[0].rotation=30;assert.throws(()=>layoutReference(doc,canvas,'clip-1'),/rotated/);
+ assert.throws(()=>layoutReference(doc,canvas,'missing'),/existing/);
+ assert.equal(layoutReference(doc,canvas,'canvas').width,1280);
+});
+
+// Deterministic font fixture for compiler edge cases; real browser font metrics
+// and rendered pixels are tested separately in ai-layout.browser.mjs.
+function withLayoutCanvas(fn) {
+ const saved=globalThis.document;
+ globalThis.document={createElement:()=>({getContext:()=>({font:'',measureText(text){return {width:text.length*parseFloat(this.font.match(/([\d.]+)px/)[1])*.55};}})})};
+ try{return fn();}finally{if(saved===undefined)delete globalThis.document;else globalThis.document=saved;}
+}
+test('semantic title layout compiles safe offset keys and mute in one native transaction',()=>withLayoutCanvas(()=>{
+ const doc=clipDoc();Object.assign(doc.clips[0],{x:450,y:10,width:360,height:640,scale:1,transition:'none'});
+ const next=applyPlan(doc,plan([{action:'add',layer:'text',values:{text:'Welcome to my video',textColor:'#FFFF00',isBold:true},layout:{relativeTo:'clip-1',anchor:'top-center',motion:'left-to-right',duration:3}},{action:'update',layer:'video',targetId:'clip-1',values:{muted:true}}]),canvas);
+ const t=next.texts[0],keys=t.keyframes[0].keys;assert.equal(t.textAlign,'center');assert.ok(t.fontSize<64);assert.ok(t.textY<50);assert.equal(keys[1].t,3);
+ assert.ok(t.textX+keys[0].value>=450);assert.ok(t.textX+keys[1].value+t.width<=810);
+ assert.equal(next.audio[0].muted,true);assert.equal(next.clips[0].startPosition,0);assert.equal(doc.texts.length,0);
+}));
+test('layout preserves explicit size/position/alignment and resolves final media geometry',()=>withLayoutCanvas(()=>{
+ const doc=clipDoc();Object.assign(doc.clips[0],{x:100,y:0,width:600,height:600,transition:'none'});
+ const next=applyPlan(doc,plan([{action:'add',layer:'text',values:{text:'Hi',fontSize:24,textX:250,textY:40,width:120,textAlign:'right'},layout:{relativeTo:'clip-1',anchor:'bottom-left'}},{action:'update',layer:'video',targetId:'clip-1',values:{x:200}}]),canvas);
+ assert.equal(next.texts[0].fontSize,24);assert.equal(next.texts[0].textX,250);assert.equal(next.texts[0].textY,40);assert.equal(next.texts[0].width,120);assert.equal(next.texts[0].textAlign,'right');
+ const automatic=applyPlan(doc,plan([{action:'add',layer:'text',values:{text:'Hi'},layout:{relativeTo:'clip-1',anchor:'top-left'}},{action:'update',layer:'video',targetId:'clip-1',values:{x:200}}]),canvas);
+ assert.equal(automatic.texts[0].textX,230);
+}));
+test('layout rejects impossible sizes, offscreen keys and invalid duration atomically; explicit offscreen is allowed',()=>withLayoutCanvas(()=>{
+ const doc=clipDoc();const add=(values,layout={})=>plan([{action:'update',layer:'video',targetId:'clip-1',values:{muted:true}},{action:'add',layer:'text',values:{text:'Welcome',...values},layout:{relativeTo:'canvas',anchor:'top-center',...layout}}]);
+ assert.throws(()=>applyPlan(doc,add({fontSize:600,width:100}),canvas),/cannot fit/);
+ assert.throws(()=>applyPlan(doc,add({textX:-30}),canvas),/visible reference/);
+ assert.throws(()=>applyPlan(doc,add({keyframes:[{prop:'x',keys:[{t:0,value:0},{t:3,value:5000}]}]}),canvas),/visible reference/);
+ assert.throws(()=>applyPlan(doc,add({}, {motion:'left-to-right',duration:20}),canvas),/duration/);
+ assert.throws(()=>applyPlan(doc,add({keyframes:[{prop:"x",keys:[{t:1.25,value:-64}]}]}, {motion:"left-to-right",duration:3}),canvas),/layout motion or explicit position/);
+ assert.equal(applyPlan(doc,add({textX:-30},{allowOffscreen:true}),canvas).texts[0].textX,-30);
+ assert.equal(doc.audio[0].muted,false);assert.equal(doc.texts.length,0);
+}));
+test('composition placement is independent of selected media, and context includes clipped media layout bounds',()=>withLayoutCanvas(()=>{
+ const doc=clipDoc();Object.assign(doc.clips[0],{x:800,y:200,width:200,height:400,transition:'none'});
+ const layer=applyPlan(doc,plan([{action:'add',layer:'text',values:{text:'Hi'},layout:{relativeTo:'canvas',anchor:'top-center'}}]),canvas).texts[0];
+ assert.ok(Math.abs(layer.textX+layer.width/2-canvas.width/2)<.1);
+ const scene=sceneForModel(doc,canvas);assert.equal(scene.video[0].layoutBounds.width,200);assert.equal(scene.video[0].fitMode,'stored-box');
+ assert.ok(!JSON.stringify(scene).includes('blob:private'));
+}));
+test('native plans reject layout on non-text operations and retain literal layout schema constraints',()=>{
+ assert.throws(()=>parsePlan(JSON.stringify(plan([{action:'update',layer:'video',targetId:'clip-1',values:{x:1},layout:{relativeTo:'canvas',anchor:'center'}}]))),/unsupported field/);
+ assert.throws(()=>parsePlan(JSON.stringify(plan([{action:'add',layer:'text',values:{text:'Hi'},layout:{relativeTo:'canvas',anchor:'somewhere'}}]))),/unsupported value/);
+ assert.throws(()=>applyPlan(clipDoc(),plan([{action:'delete',layer:'text',targetId:'x',layout:{relativeTo:'canvas',anchor:'center'}}]),canvas),/only available/);
+});
+
+test('multiple auto-layout titles keep distinct editable keyframe IDs',()=>withLayoutCanvas(()=>{
+ const next=applyPlan(empty(),plan(['One','Two'].map(text=>({action:'add',layer:'text',values:{text},layout:{relativeTo:'canvas',anchor:'top-center',motion:'left-to-right',duration:3}}))),canvas);
+ const ids=next.texts.flatMap(t=>t.keyframes.flatMap(track=>track.keys.map(k=>k.id)));
+ assert.equal(new Set(ids).size,4);
+}));
+
+test('model layout axes resolve every placement without replacing explicit native values',()=>withLayoutCanvas(()=>{
+ const anchors=[['top-left','top-center','top-right'],['center-left','center','center-right'],['bottom-left','bottom-center','bottom-right']];
+ for(const [i,vertical] of ['top','middle','bottom'].entries())for(const [j,horizontal] of ['left','center','right'].entries()){
+  const values={text:'Literal title',fontSize:24,textX:100,textY:80,width:300,textAlign:'right'};
+  const p=parseEditorResponse(JSON.stringify({mode:'edit',...plan([{action:'add',layer:'text',values,layout:{relativeTo:'canvas',vertical,horizontal}}])}),canvas);
+  assert.deepEqual(p.operations[0].values,values);
+  assert.deepEqual(p.operations[0].layout,{relativeTo:'canvas',anchor:anchors[i][j]});
+  const t=applyPlan(empty(),p,canvas).texts[0];
+  assert.equal(t.fontSize,24);assert.equal(t.textX,100);assert.equal(t.textY,80);assert.equal(t.width,300);assert.equal(t.textAlign,'right');
+ }
+ const p=parseEditorResponse(JSON.stringify({mode:'edit',...plan([{action:'add',layer:'text',values:{text:'Moving'},layout:{relativeTo:'canvas',vertical:'bottom',horizontal:'right',motion:'right-to-left',duration:2,margin:.1}}])}),canvas);
+ const t=applyPlan(empty(),p,canvas).texts[0],keys=t.keyframes[0].keys;
+ assert.equal(keys[1].t-keys[0].t,2);assert.ok(keys[0].value>keys[1].value);
+ assert.ok(t.textY>canvas.height/2);assert.equal(p.operations[0].layout.margin,.1);
+}));
+
+test('model layout requires both valid axes and rejects mixed formats; legacy anchors remain readable',async()=>{
+ const {responseSchemaForScene}=await import(await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}));
+ const schema=responseSchemaForScene({prompt:'',canvas,totalTime:5,selectedIds:[],scene:{video:[{id:'v'}]}});
+ const add=schema.anyOf[0].properties.operations.items.anyOf.find(o=>o.properties.layer.enum[0]==='text'&&o.properties.action.enum[0]==='add');
+ assert.deepEqual(add.properties.layout.required,['relativeTo','vertical','horizontal']);
+ assert.equal(add.properties.layout.properties.anchor,undefined);
+ assert.deepEqual(add.properties.layout.properties.relativeTo.enum,['canvas','v']);
+ const response=layout=>JSON.stringify({mode:'edit',...plan([{action:'add',layer:'text',values:{text:'Hello'},layout}])});
+ for(const bad of [{vertical:'top'},{horizontal:'center'},{vertical:'above',horizontal:'center'},{vertical:'top',horizontal:'center',anchor:'bottom-left'}])
+  assert.throws(()=>parseEditorResponse(response({relativeTo:'canvas',...bad}),canvas));
+ assert.equal(parseEditorResponse(response({relativeTo:'canvas',anchor:'center-left'}),canvas).operations[0].layout.anchor,'center-left');
+});
+
+const routingProtocol=()=>moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}).then(url=>import(url));
+const routedInput=(prompt)=>({prompt,canvas,totalTime:10,selectedIds:['clip-1'],scene:{...sceneForModel(clipDoc(),canvas),image:[{id:'other-image',imageX:10,imageY:20,width:50,height:60}],video:[...sceneForModel(clipDoc(),canvas).video,{id:'other-video',label:'Other',x:20,width:100,height:100}]}});
+const suppliedScene=p=>JSON.parse(p.messages[1].content.slice(7).split('\nRequest:')[0]);
+
+test('selective mute uses registry fields, linked audio and selected context without geometry or drawing',async()=>{
+ const {prepareDirectorRequest}=await routingProtocol(),input=routedInput('Mute the selected video. Keep all positions and timing unchanged.'),original=structuredClone(input);
+ const p=prepareDirectorRequest(input);assert.equal(p.route.mode,'selective');assert.deepEqual(p.route.capabilities,['audio']);
+ const scene=suppliedScene(p);assert.deepEqual(scene.layers.map(l=>l.id).sort(),['audio-1','clip-1']);assert.equal(scene.layers[1]?.width,undefined);
+ const branches=p.format.anyOf[0].properties.operations.items.anyOf;
+ for(const b of branches){assert.equal(b.properties.action.enum[0],'update');assert.ok(['video','audio'].includes(b.properties.layer.enum[0]));assert.deepEqual(Object.keys(b.properties.values.properties).sort(),b.properties.layer.enum[0]==='video'?['muted']:['muted','volume']);}
+ assert.ok(!p.format.anyOf.some(b=>b.properties?.parts));assert.ok(!p.messages[0].content.includes('Drawing parts:'));assert.ok(p.metrics.promptChars<p.metrics.baselinePromptChars*.65);assert.deepEqual(input,original);
+});
+
+test('multi-step route combines text layout and audio while preserving reference bounds and original words',async()=>{
+ const {prepareDirectorRequest}=await routingProtocol();const input=routedInput('Add yellow bold text "Welcome" at the top center of the selected video and mute it.');
+ const p=prepareDirectorRequest(input);assert.equal(p.route.mode,'selective');assert.ok(p.route.capabilities.includes('text')&&p.route.capabilities.includes('audio'));
+ const ops=p.format.anyOf[0].properties.operations.items.anyOf;
+ assert.ok(ops.some(o=>o.properties.layer.enum[0]==='text'&&o.properties.action.enum[0]==='add'));
+ assert.ok(ops.some(o=>o.properties.layer.enum[0]==='video'&&o.properties.values.properties.muted));
+ assert.ok(suppliedScene(p).layers.find(l=>l.id==='clip-1').layoutUnavailable);assert.ok(p.messages[1].content.endsWith(input.prompt));
+ const text=ops.find(o=>o.properties.layer.enum[0]==='text');assert.deepEqual(text.properties.layout.properties.relativeTo.enum,['canvas','clip-1']);
+});
+
+test('unknown or relational intent falls back without partial routing; quoted words cannot choose tools',async()=>{
+ const {prepareDirectorRequest,editorMessages,responseSchemaForScene}=await routingProtocol();
+ for(const prompt of ['Mute the selected video and stabilize it','Move it beside the other image','Do not mute the selected video','Create a flying animal','Remove the selected video background','Make it look cinematic','Add text \"delete selected video','म्यूट वीडियो','Mute the selected video and delete text','Mute video \"Intro\"']){
+  const input=routedInput(prompt),p=prepareDirectorRequest(input);assert.equal(p.route.mode,'fallback',prompt);assert.deepEqual(p.messages,editorMessages(input));assert.deepEqual(p.format,responseSchemaForScene(input));
+ }
+ const p=prepareDirectorRequest(routedInput('Add text "mute delete draw" at the top center.'));assert.deepEqual(p.route.capabilities,['text']);assert.ok(!p.route.operations.some(o=>o.action==='delete'));
+});
+
+test('routing retains native animation and cut constraints; repair restores full context',async()=>{
+ const {prepareDirectorRequest}=await routingProtocol();
+ for(const prompt of ['Animate the selected video from left to right over 3 seconds','Trim the selected video from 1 to 3 seconds','Split the selected video at 2 seconds','Draw a simple shape']){
+  const p=prepareDirectorRequest(routedInput(prompt));assert.equal(p.route.mode,'selective',prompt);
+  if(prompt.startsWith('Animate'))assert.match(p.messages[0].content,/pixel OFFSETS/);
+  if(prompt.startsWith('Trim'))assert.match(p.messages[0].content,/source-second/);
+  if(prompt.startsWith('Split'))assert.match(p.messages[0].content,/timeline seconds/);
+  if(prompt.startsWith('Draw'))assert.ok(p.format.anyOf.some(b=>b.properties?.parts));
+ }
+ const p=prepareDirectorRequest(routedInput('Mute the selected video'),{response:'{}',error:'invalid'});assert.equal(p.route.mode,'fallback');assert.ok(suppliedScene(p).layers.some(l=>l.id==='other-video'));assert.ok(p.format.anyOf.some(b=>b.properties?.parts));
+});
+
+test('API clarification makes no Ollama calls; model lookup restores full context within two calls',async()=>{
+ const protocol=await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl});
+ const mock='data:text/javascript;base64,'+Buffer.from(`export class Ollama {async list(){globalThis.__routeLists++;return {models:[{name:'routing:local'}]};}async show(){return {capabilities:['completion']};}abort(){}async *chat(request){globalThis.__routeRequests.push(request);yield {done:true,message:{content:globalThis.__routeSingle?' {"mode":"edit","version":1,"summary":"Muted","operations":[{"action":"update","layer":"video","targetId":"clip-1","values":{"muted":true}}]}':globalThis.__routeRequests.length===1?'{"inspect":["image"]}':'{"mode":"edit","version":1,"summary":"Need a clearer target","operations":[]}'}};}}`).toString('base64');
+ const route=await import(await moduleUrl('../app/api/ai/director/route.ts',{'"ollama"':JSON.stringify(mock),'../../../../src/utils/ai/editorProtocol':protocol}));
+ const previous=process.env.NODE_ENV;globalThis.__routeRequests=[];globalThis.__routeLists=0;
+ try{
+  process.env.NODE_ENV='development';const request=input=>new Request('http://localhost:3000/api/ai/director',{method:'POST',body:JSON.stringify({model:'routing:local',input})});
+  const input=routedInput('Mute the selected video');const result=await(await route.POST(request({...input,selectedIds:[]}))).text();assert.match(result,/Select the layer/);assert.equal(globalThis.__routeLists,0);
+  const events=(await(await route.POST(request(input))).text()).trim().split('\n').map(JSON.parse);
+  assert.equal(globalThis.__routeRequests.length,2);assert.equal(globalThis.__routeRequests[0].format.anyOf.some(b=>b.properties?.parts),false);
+  assert.ok(globalThis.__routeRequests[1].messages[1].content.includes('other-image'));assert.ok(globalThis.__routeRequests[1].format.anyOf.some(b=>b.properties?.parts));
+  assert.ok(!globalThis.__routeRequests[1].format.anyOf.some(b=>b.properties?.inspect));assert.ok(events.some(e=>e.stage==='prepared'&&e.routeMode==='selective'));assert.ok(events.some(e=>e.stage==='routingFallback'));
+  globalThis.__routeSingle=true;globalThis.__routeRequests=[];
+  const single=(await(await route.POST(request(input))).text()).trim().split('\n').map(JSON.parse);
+  assert.equal(globalThis.__routeRequests.length,1);
+  const edit=parseEditorResponse(single.find(e=>e.type==='result').text,canvas);
+  assert.equal(applyPlan(clipDoc(),edit,canvas).audio[0].muted,true);
+
+ }finally{if(previous===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=previous;delete globalThis.__routeRequests;delete globalThis.__routeLists;delete globalThis.__routeSingle;}
+});
+
+
+test('routing keeps numbered and quantified targets, and clarifies an empty timeline instead of emitting an empty grammar',async()=>{
+ const {prepareDirectorRequest}=await routingProtocol();
+ for(const prompt of ['Mute the selected video and mute Video 2','Mute all videos']){
+  const p=prepareDirectorRequest(routedInput(prompt));assert.equal(p.route.mode,'selective');assert.ok(suppliedScene(p).layers.some(l=>l.id==='other-video'));
+ }
+ const p=prepareDirectorRequest({prompt:'Trim the video from 1 to 3 seconds',canvas,totalTime:5,scene:{},selectedIds:[]});assert.equal(p.route.mode,'clarify');assert.match(p.route.clarification,/No matching/);
+});
+
+test('conflict comparison ignores absent optional properties but protects document and media edits', async () => {
+ const {editorDocumentDifference,sameEditorDocument}=await import(editorUrl);
+ const before=clipDoc(),after=structuredClone(before);
+ after.clips[0].keyframes=undefined;
+ assert.equal(editorDocumentDifference(before,after),null);
+ assert.equal(editorDocumentDifference(after,before),null);
+ for(const [field,value] of [['x',30],['muted',true],['width',720],['src','blob:replacement'],['startPosition',1],['keyframes',[]]]){
+   const changed=structuredClone(after);changed.clips[0][field]=value;
+   assert.equal(editorDocumentDifference(before,changed),`document.clips[0].${field}`);
+ }
+ assert.equal(sameEditorDocument({file:new Blob(['same'])},{file:new Blob(['same'])}),false);
+ assert.equal(editorDocumentDifference(canvas,{...canvas,width:720},'canvas'),'canvas.width');
+});
+
+test('playback and selection changes do not change the document captured by AI', async () => {
+ const {editorDocumentDifference}=await import(editorUrl);
+ const before={doc:clipDoc(),canvas,currentTime:0,selectedIds:['clip-1'],playing:false};
+ const after={...before,doc:structuredClone(before.doc),canvas:{...canvas},currentTime:5,selectedIds:[],playing:true};
+ assert.equal(editorDocumentDifference(before.doc,after.doc),null);
+ assert.equal(editorDocumentDifference(before.canvas,after.canvas),null);
+ after.doc.audio[0].muted=true;
+ assert.equal(editorDocumentDifference(before.doc,after.doc),'document.audio[0].muted');
+});
+
+test('development telemetry is bounded and unavailable storage cannot interrupt editing', async () => {
+ const {recordDirectorMetric}=await localDirectorModule();
+ const env=process.env.NODE_ENV,storage=globalThis.sessionStorage,info=console.info;
+ let saved='[]';
+ try {
+   process.env.NODE_ENV='development'; console.info=()=>{};
+   globalThis.sessionStorage={getItem:()=>saved,setItem:(_key,value)=>{saved=value;}};
+   for(let i=0;i<105;i++)recordDirectorMetric({stage:'inference',requestId:'test',outputTokens:i});
+   const events=JSON.parse(saved);assert.equal(events.length,100);assert.equal(events[0].outputTokens,5);
+   globalThis.sessionStorage={getItem:()=>{throw Error('blocked');}};
+   assert.doesNotThrow(()=>recordDirectorMetric({stage:'conflict',changedField:'document.clips[0].x'}));
+ }finally{process.env.NODE_ENV=env;globalThis.sessionStorage=storage;console.info=info;}
+});
+
+const conversation = await import(await moduleUrl('../src/utils/ai/conversation.ts', {'./editorPlan':editorUrl}));
+const inputFor = (doc,prompt,selectedIds=[]) => ({prompt,scene:sceneForModel(doc,canvas),canvas,totalTime:doc.totalTime,selectedIds});
+test('conversation follows committed IDs across text edits using current document values', () => {
+ const before=clipDoc();
+ let doc=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'Welcome',textColor:'#ffff00'}}]),canvas);
+ let history=conversation.rememberEdit([], 'Add text',before,doc);
+ const id=doc.texts[0].id;
+ for(const prompt of ['Make it bigger','Change its color to pink','Move it to the bottom','Animate it from left to right']){
+   const resolved=conversation.resolveConversation(inputFor(doc,prompt),history);
+   assert.equal(resolved.clarification,undefined);assert.deepEqual(resolved.input.references,[{id,layer:'text'}]);
+   assert.match(resolved.input.prompt,/selected text/);
+   const next=applyPlan(doc,plan([{action:'update',layer:'text',targetId:id,values:{fontSize:doc.texts[0].fontSize+2}}]),canvas);
+   history=conversation.rememberEdit(history,prompt,doc,next);doc=next;
+ }
+ assert.equal(doc.texts[0].id,id);
+ const resolved=conversation.resolveConversation(inputFor(doc,'Make it bigger'),history);
+ assert.equal(resolved.input.scene.text[0].fontSize,doc.texts[0].fontSize);
+ const independent=inputFor(doc,'Now mute the video',['clip-1']);
+ assert.equal(conversation.resolveConversation(independent,history).input,independent);
+ assert.equal(conversation.resolveConversation(independent,history).input.references,undefined);
+});
+test('deleted and undone references clarify; redo restores the same identity; multiple subjects stay ambiguous',()=>{
+ const before=empty(),after=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'A'}}]),canvas);
+ const history=conversation.rememberEdit([],'Add text',before,after);
+ assert.ok(conversation.resolveConversation(inputFor(before,'Make it bigger'),history).clarification);
+ assert.equal(conversation.resolveConversation(inputFor(structuredClone(after),'Make it bigger'),history).clarification,undefined);
+ const two=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'A'}},{action:'add',layer:'text',values:{text:'B'}}]),canvas);
+ const multi=conversation.rememberEdit([],'Add two titles',before,two);
+ assert.ok(conversation.resolveConversation(inputFor(two,'Make it bigger'),multi).clarification);
+ assert.equal(conversation.resolveConversation(inputFor(two,'Make them bigger'),multi).input.references.length,2);
+ const noHistory=conversation.resolveConversation(inputFor(after,'Make it bigger',[after.texts[0].id]),[]);
+ assert.equal(noHistory.input.references[0].id,after.texts[0].id);
+ const explicit=inputFor(after,'Change selected text color to pink',[after.texts[0].id]);
+ assert.equal(conversation.resolveConversation(explicit,multi).input,explicit);
+});
+test('history is bounded and linked audio does not create a false second subject',()=>{
+ const before=clipDoc(),after=applyPlan(before,plan([{action:'update',layer:'video',targetId:'clip-1',values:{muted:true}}]),canvas);
+ let history=[];
+ for(let i=0;i<20;i++)history=conversation.rememberEdit(history,'mute video',before,after);
+ assert.equal(history.length,6);assert.deepEqual(history.at(-1).refs,[{id:'clip-1',layer:'video'}]);
+});
+test('text plus mute routing retains both capabilities; incomplete native plan is rejected atomically',async()=>{
+ const {prepareDirectorRequest}=await import(await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}));
+ const before=clipDoc();
+ const input=inputFor(before,"Add yellow bold text 'Welcome' at the top center of the selected video and mute it",['clip-1']);
+ const prepared=prepareDirectorRequest(input);
+ assert.ok(prepared.metrics.capabilities.includes('audio'));assert.ok(prepared.metrics.capabilities.includes('text'));
+ const add={action:'add',layer:'text',values:{text:'Welcome',isBold:true,textColor:'#ffff00'}};
+ const incomplete=plan([add]);
+ assert.throws(()=>conversation.assertRequestedOutcomes(input,incomplete,before,applyPlan(before,incomplete,canvas)),/requested mute/);
+ const full=plan([add,{action:'update',layer:'video',targetId:'clip-1',values:{muted:true}}]);
+ const after=applyPlan(before,full,canvas);
+ conversation.assertRequestedOutcomes(input,full,before,after);
+ assert.equal(after.clips[0].muted,true);assert.equal(after.audio[0].muted,true);assert.equal(before.audio[0].muted,false);
+ // Already satisfied mute is valid: no fake operation is required.
+ conversation.assertRequestedOutcomes(input,incomplete,after,applyPlan(after,incomplete,canvas));
+ const onlyMute=plan(full.operations.slice(1));
+ assert.throws(()=>conversation.assertRequestedOutcomes(input,onlyMute,before,applyPlan(before,onlyMute,canvas)),/requested text/);
+});
+test('follow-up selective routing retains text layout and resolves references without prior prompts',async()=>{
+ const {prepareDirectorRequest}=await import(await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}));
+ const before=clipDoc(),after=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'Welcome'}}]),canvas);
+ const history=conversation.rememberEdit([],'private previous request',before,after);
+ const result=conversation.resolveConversation(inputFor(after,'Move it to the bottom'),history);
+ const prepared=prepareDirectorRequest(result.input);
+ assert.equal(prepared.metrics.routeMode,'selective');
+ assert.ok(prepared.messages.some(m=>m.content.includes(after.texts[0].id)));
+ assert.ok(prepared.messages.every(m=>!m.content.includes('private previous request')));
+ const bad=plan([{action:'update',layer:'video',targetId:'clip-1',values:{x:10}}]);
+ assert.throws(()=>conversation.assertRequestedOutcomes(result.input,bad,after,applyPlan(after,bad,canvas)),/referenced layer/);
 });

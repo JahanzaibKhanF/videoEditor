@@ -1,5 +1,5 @@
 import { abortable, DIRECTOR_TIMEOUT_MS, DIRECTOR_REPAIR_WINDOW_MS, DIRECTOR_MAX_CALLS, DIRECTOR_TIMEOUT_MESSAGE } from "./directorLimits";
-import { parseEditorResponse, type DirectorInput } from "./editorProtocol";
+import { prepareLayoutFonts, parseEditorResponse, type DirectorInput } from "./editorProtocol";
 import type { EditorPlan } from "./editorPlan";
 
 export type LocalProgress = { label: string; preview?: string; percent?: number };
@@ -33,12 +33,24 @@ export function assistantPreview(response: string, prompt: string): string {
   return summary.split(/\s+/).slice(-6).join(" ");
 }
 
+/** Bounded development-only diagnostics; no prompts, responses or media values. */
+export function recordDirectorMetric(event: Record<string, unknown>): void {
+  if (process.env.NODE_ENV !== "development") return;
+  console.info("[AI Director] Timing:", event);
+  try {
+    const key = "clipflow.ai.metrics";
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? "[]");
+    const events = Array.isArray(stored) ? stored : [];
+    sessionStorage.setItem(key, JSON.stringify([...events.slice(-99), { recordedAt: new Date().toISOString(), ...event }]));
+  } catch { /* Storage can be unavailable; diagnostics must never block editing. */ }
+}
+
 export class LocalDirector {
   private active: AbortController | null = null;
   constructor(private readonly timeoutMs = DIRECTOR_TIMEOUT_MS) {}
   dispose() { this.active?.abort(); }
 
-  async generate(input: DirectorInput & { model: string }, signal: AbortSignal, progress: (value: LocalProgress) => void, validate?: (plan: EditorPlan) => void): Promise<EditorPlan> {
+  async generate(input: DirectorInput & { model: string }, signal: AbortSignal, progress: (value: LocalProgress) => void, validate?: (plan: EditorPlan) => void, metrics?: (event: Record<string, unknown>) => void): Promise<EditorPlan> {
     if (this.active) throw new Error("Please wait for the current edit to finish.");
     const controller = new AbortController(); this.active = controller;
     const cancel = () => controller.abort();
@@ -50,6 +62,12 @@ export class LocalDirector {
     const deadline = setTimeout(() => { timedOut = true; cancel(); }, timeoutMs);
     let lastRawResponse = "", attemptNumber = 0;
     const debug = process.env.NODE_ENV === "development";
+    const requestId = crypto.randomUUID();
+    const report = (event: Record<string, unknown>) => {
+      const diagnostic = { ...event, requestId, model: input.model };
+      metrics?.(diagnostic);
+      recordDirectorMetric(diagnostic);
+    };
     let correction: { response: string; error: string } | undefined;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -58,20 +76,22 @@ export class LocalDirector {
         progress({ label: attempt ? "Checking and correcting the edit…" : "Connecting to your assistant…", preview: "" });
         inferenceCalls++;
         const response = await abortable(fetch("/api/ai/director", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ input, correction, model: input.model, timeoutMs: Math.max(1, timeoutMs - (performance.now() - started)) }), signal: controller.signal }), controller.signal);
+        report({ stage: "browserHeaders", elapsedMs: performance.now() - started, attempt: attemptNumber });
         if (!response.ok) throw new Error(await abortable(response.text(), controller.signal));
         if (!response.body) throw new Error("The assistant returned no response.");
         const reader = response.body.getReader(), decoder = new TextDecoder();
-        let buffer = "", draft = "", result: string | undefined, lastPaint = 0;
+        let buffer = "", draft = "", result: string | undefined, lastPaint = 0, firstByte = true;
         try {
           while (true) {
             const chunk = await abortable(reader.read(), controller.signal);
+            if (firstByte && chunk.value?.length) { report({ stage: "browserFirstByte", elapsedMs: performance.now() - started }); firstByte = false; }
             buffer += decoder.decode(chunk.value, { stream: !chunk.done });
             const lines = buffer.split("\n"); buffer = lines.pop()!;
             if (chunk.done && buffer.trim()) { lines.push(buffer); buffer = ""; }
             for (const line of lines) {
               if (!line) continue;
               const event = JSON.parse(line);
-              if (event.type === "metrics" && debug) console.info("[AI Director] Inference metrics:", event);
+              if (event.type === "metrics") report(event);
               if (event.type === "error") throw new Error(event.message);
               if (event.type === "status") progress({ label: event.label, preview: "" });
               if (event.type === "reset") {
@@ -105,7 +125,11 @@ export class LocalDirector {
         try {
           progress({ label: "Validating geometry, animation and native edits…", preview: "" });
           const validationStart = performance.now();
-          const plan = parseEditorResponse(result, input.canvas); validate?.(plan);
+          const plan = parseEditorResponse(result, input.canvas);
+          const parseCompileMs = performance.now() - validationStart;
+          await abortable(prepareLayoutFonts(plan), controller.signal);
+          const validationOnlyStart = performance.now(); validate?.(plan);
+          report({ stage: "validation", parseCompileMs, validationMs: performance.now() - validationOnlyStart, elapsedMs: performance.now() - started, calls: inferenceCalls });
           if (debug) console.info("[AI Director] Plan validation/application ms:", performance.now() - validationStart);
           progress({ label: "Validation complete. Waiting to apply…", preview: "" });
           return plan;

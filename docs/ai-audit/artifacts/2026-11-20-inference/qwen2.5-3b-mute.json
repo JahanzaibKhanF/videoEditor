@@ -1,0 +1,150 @@
+{
+  "model": "qwen2.5:3b",
+  "name": "mute",
+  "input": {
+    "prompt": "Mute the selected video. Keep all positions and timing unchanged.",
+    "canvas": {
+      "width": 1280,
+      "height": 720
+    },
+    "totalTime": 5,
+    "scene": {
+      "shape": [],
+      "brush": [],
+      "text": [],
+      "image": [],
+      "blur": [],
+      "video": [
+        {
+          "id": "v1",
+          "x": 440,
+          "y": 210,
+          "width": 400,
+          "height": 300,
+          "scale": 1,
+          "zIndex": 0,
+          "transition": "none",
+          "startTime": 0,
+          "endTime": 5,
+          "startPosition": 0,
+          "endPosition": 5,
+          "duration": 5,
+          "label": "Video 1",
+          "timelineStart": 0,
+          "timelineEnd": 5,
+          "sourceRef": "source-1",
+          "sourceStart": 0,
+          "sourceEnd": 5,
+          "mediaAvailable": true,
+          "backgroundRemoved": false,
+          "linkedAudioIds": [
+            "a1"
+          ],
+          "effects": []
+        }
+      ],
+      "audio": [
+        {
+          "id": "a1",
+          "volume": 1,
+          "muted": false,
+          "startTime": 0,
+          "endTime": 5,
+          "clipId": "v1",
+          "label": "Audio 1",
+          "timelineStart": 0,
+          "timelineEnd": 5
+        }
+      ]
+    },
+    "selectedIds": [
+      "v1"
+    ]
+  },
+  "requestHash": "cdb771fb98876364e250e5f8edfa248ddeec8181c320ccf6d60cd9f0fd968803",
+  "preparationMs": 1.2947560000000067,
+  "promptChars": 3789,
+  "schemaChars": 14423,
+  "elapsedMs": 10391.358569,
+  "headersMs": 2435.217941,
+  "firstByteMs": 2435.579951,
+  "firstContentMs": 2435.6188270000002,
+  "bytes": 5246,
+  "raw": "{\"mode\":\"edit\",\"version\":1,\"summary\":\"mute-video\",\"operations\":[{\"action\":\"update\",\"layer\":\"video\",\"targetId\":\"v1\",\"values\":{\"muted\":true}}]}",
+  "metrics": {
+    "model": "qwen2.5:3b",
+    "created_at": "2026-11-20T06:21:29.0539266Z",
+    "message": {
+      "role": "assistant",
+      "content": ""
+    },
+    "done": true,
+    "done_reason": "stop",
+    "total_duration": 10338723569,
+    "load_duration": 227072123,
+    "prompt_eval_count": 960,
+    "prompt_eval_duration": 2137183000,
+    "eval_count": 39,
+    "eval_duration": 7959762000
+  },
+  "parseMs": 0.7450100000005477,
+  "executeMs": 0.7516589999995631,
+  "plan": {
+    "version": 1,
+    "summary": "mute-video",
+    "operations": [
+      {
+        "action": "update",
+        "layer": "video",
+        "targetId": "v1",
+        "values": {
+          "muted": true
+        }
+      }
+    ]
+  },
+  "semantic": {
+    "sameTimeline": true,
+    "sameAudioTiming": true,
+    "muted": true
+  },
+  "doc": {
+    "clips": [
+      {
+        "id": "v1",
+        "src": "blob:fixture",
+        "duration": 5,
+        "startTime": 0,
+        "endTime": 5,
+        "startPosition": 0,
+        "endPosition": 5,
+        "x": 440,
+        "y": 210,
+        "width": 400,
+        "height": 300,
+        "scale": 1,
+        "transition": "none",
+        "zIndex": 0,
+        "muted": true
+      }
+    ],
+    "audio": [
+      {
+        "id": "a1",
+        "clipId": "v1",
+        "startTime": 0,
+        "endTime": 5,
+        "volume": 1,
+        "muted": true
+      }
+    ],
+    "texts": [],
+    "images": [],
+    "shapes": [],
+    "brushes": [],
+    "blurs": [],
+    "effects": [],
+    "layerOrder": [],
+    "totalTime": 5
+  }
+}

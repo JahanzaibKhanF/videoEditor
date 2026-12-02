@@ -194,8 +194,8 @@ export default function InteractionOverlay({ width, height }: Props) {
 
   // Text: the box the user sees. When NOT editing (and no background fill)
   // it hugs the actual glyphs; while editing it shows the full wrap width so
-  // the wrap boundary is visible + resizable. Text is left/top-aligned in
-  // its box, scaled about the FULL box centre by the compositor.
+  // the wrap boundary is visible + resizable. Match the line alignment inside
+  // the full box, scaled about the FULL box centre by the compositor.
   const getTextRect = (t: typeof textsDetails[number], forceFull = false): Rect => {
     if (liveRect?.id === t.id) return liveRect.rect;
     const a = animOf(t.animation, t.textX, t.textY, t.startTime, t.endTime, t.fontSize, t.keyframes);
@@ -209,8 +209,9 @@ export default function InteractionOverlay({ width, height }: Props) {
     }
     const sx = a.scale * a.scaleX, sy = a.scale * a.scaleY;
     const fcx = a.tx + fullW / 2, fcy = a.ty + fullH / 2;
-    // box-local (0,0) → canvas, scaling about the full-box centre
-    return { x: fcx - (fullW / 2) * sx, y: fcy - (fullH / 2) * sy, w: cw * sx, h: ch * sy };
+    const alignOffset = t.textAlign === "center" ? (fullW - cw) / 2 : t.textAlign === "right" ? fullW - cw : 0;
+    // Box-local aligned glyph origin → canvas, scaled about the full-box centre.
+    return { x: fcx + (alignOffset - fullW / 2) * sx, y: fcy - (fullH / 2) * sy, w: cw * sx, h: ch * sy };
   };
 
   // Current total rotation (deg) for the selection chrome — preset animation
@@ -987,7 +988,7 @@ export default function InteractionOverlay({ width, height }: Props) {
                 background: "transparent", border: "none", outline: "none", resize: "none",
                 WebkitAppearance: "none", appearance: "none", borderRadius: 0, boxShadow: "none",
                 color: "transparent", caretColor: t.textColor && t.textColor !== "transparent" ? t.textColor : "#fff",
-                fontFamily: t.fontFamily ?? "Arial", fontSize: t.fontSize, lineHeight: (t.lineHeight ?? 1.2) as number,
+                textAlign: t.textAlign ?? "left", fontFamily: t.fontFamily ?? "Arial", fontSize: t.fontSize, lineHeight: (t.lineHeight ?? 1.2) as number,
                 fontStyle: t.isItalic ? "italic" : "normal", fontWeight: t.isBold ? "bold" : "normal",
                 padding: 0, margin: 0, overflow: "hidden", pointerEvents: "auto", touchAction: "auto",
               }}

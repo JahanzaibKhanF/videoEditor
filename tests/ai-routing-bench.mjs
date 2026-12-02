@@ -1,0 +1,21 @@
+// Offline only: no HTTP, Ollama, browser or inference calls.
+import ts from 'typescript';
+import {readFile,writeFile,mkdir} from 'node:fs/promises';
+import {resolve,dirname} from 'node:path';
+import assert from 'node:assert/strict';
+const root=resolve(new URL('../',import.meta.url).pathname),cache=new Map();
+async function mod(path){if(cache.has(path))return cache.get(path);let code=ts.transpileModule(await readFile(path,'utf8'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;for(const match of [...code.matchAll(/from ["']([^"']+)["']/g)]){const name=match[1],url=await mod(resolve(dirname(path),name+'.ts'));code=code.replaceAll(JSON.stringify(name),JSON.stringify(url)).replaceAll("'"+name+"'",JSON.stringify(url));}const url='data:text/javascript;base64,'+Buffer.from(code).toString('base64');cache.set(path,url);return url;}
+const {prepareDirectorRequest,parseEditorResponse}=await import(await mod(resolve(root,'src/utils/ai/editorProtocol.ts')));
+const {validateSchema,applyPlan}=await import(await mod(resolve(root,'src/utils/ai/editorPlan.ts')));
+const saved=JSON.parse(await readFile(resolve(root,'docs/ai-audit/artifacts/2026-11-20-inference/qwen2.5-3b-mute.json'),'utf8'));
+const scene=structuredClone(saved.input.scene),video=scene.video[0],audio=scene.audio[0];
+scene.video.push({...video,id:'v2',label:'Video 2',linkedAudioIds:['a2']});scene.audio.push({...audio,id:'a2',clipId:'v2'});
+scene.image=[{id:'i1',label:'Image 1',imageX:100,imageY:100,width:200,height:300},{id:'i2',label:'Image 2',imageX:400,imageY:0,width:100,height:100}];
+scene.text=[{id:'t1',text:'Existing title',textX:0,textY:50,fontSize:30,width:300,height:40},{id:'t2',text:'Second title',textX:300,textY:100,fontSize:24,width:200,height:30}];scene.shape=[{id:'s1',kind:'ellipse',x:50,y:50,width:100,height:100,fill:'#ffffff'}];
+const cases=[['mute','Mute the selected video. Keep all positions and timing unchanged.'],['text','Add yellow bold text "Welcome" at the top center of the selected video.'],['animation','Animate the selected video from left to right over 3 seconds.'],['trim','Trim the selected video from 1 to 3 seconds.'],['multi','Add yellow bold text "Welcome" at the top center of the selected video and mute it.'],['drawing','Draw a simple shape.'],['unknown drawing','Draw a laughing cartoon animal with a moving tongue.'],['ambiguous','Move it beside the other image.']];
+const results=[];
+for(const[name,prompt]of cases){const input={...saved.input,prompt,scene,selectedIds:[video.id]},times=[];let prepared;for(let i=0;i<30;i++){const t=performance.now();prepared=prepareDirectorRequest(input);times.push(performance.now()-t);}times.sort((a,b)=>a-b);results.push({name,prompt,...prepared.metrics,preparationMedianMs:times[15],preparationP95Ms:times[28],promptReductionPercent:Math.round((1-prepared.metrics.promptChars/prepared.metrics.baselinePromptChars)*100),schemaReductionPercent:Math.round((1-prepared.metrics.schemaChars/prepared.metrics.baselineSchemaChars)*100)});}
+// Replay the actual saved successful Qwen mute, not a fresh inference.
+const prepared=prepareDirectorRequest(saved.input),raw=JSON.parse(saved.raw);validateSchema(raw,prepared.format.anyOf[0]);const parseStart=performance.now(),plan=parseEditorResponse(saved.raw,saved.input.canvas),parseMs=performance.now()-parseStart;
+const before=structuredClone(saved.doc);before.audio.forEach(a=>a.muted=false);const executeStart=performance.now(),next=applyPlan(before,plan,saved.input.canvas),executeMs=performance.now()-executeStart;assert.equal(next.audio[0].muted,true);assert.equal(next.clips[0].startPosition,before.clips[0].startPosition);
+const out=process.env.ARTIFACT_DIR||'docs/ai-audit/artifacts/2026-12-02-routing';await mkdir(out,{recursive:true});await writeFile(`${out}/sizes.json`,JSON.stringify({kind:'offline characters, not token counts or inference timings',iterations:30,sceneLayers:Object.values(scene).reduce((n,r)=>n+r.length,0),results,savedMuteReplay:{parseMs,executeMs,schemaAccepted:true,nativeMute:true,timelineUnchanged:true},newInferenceCalls:0},null,2));console.table(results.map(r=>({case:r.name,mode:r.routeMode,promptBefore:r.baselinePromptChars,promptAfter:r.promptChars,schemaBefore:r.baselineSchemaChars,schemaAfter:r.schemaChars,prepareMs:r.preparationMedianMs.toFixed(2)})));
