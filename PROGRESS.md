@@ -1,4 +1,158 @@
-## 2026-12-02 — Phase 2 in progress: bounded conversational references
+## 2026-12-04 — Phase 6 provider-led architecture revision verified
+
+Review confirmed finite phrase grammar was always attempted, lexical routing could
+hide capabilities, and verb-pattern follow-ups omitted context for unfamiliar wording.
+No subject generators were present, but shortcut size/margin defaults were inappropriate
+as universal interpretation constraints. Provider-led dispatch is now default; instant
+shortcuts are explicitly opt-in. All provider requests from the panel retain original
+wording and receive full registered tools plus bounded recent references/status, without
+synthetic selection. Legacy selective routing remains an explicit API optimization.
+Advanced text fields are available without a required lookup in complete-context mode.
+Narrow explicit-property outcome checks remain; shortcut geometry defaults do not bind
+provider plans. Existing compilers, native transactions and experiments are unchanged.
+Held-out wording tests added after implementation: transport/schema/controlled execution
+verification only, not a live-Qwen language benchmark.
+
+Final checks: 97 AI unit tests, 12 provider tests and 6 procedural tests passed.
+TypeScript, production build (exit 0), and git diff whitespace checks passed.
+Three controlled browser regressions passed: provider-first unfamiliar requests with
+unchanged wording/current selection and visible enlargement/multi-step mute; optional
+shortcut pixel/history/conflict/cancellation/export checks; existing responsive animation,
+undo/redo and decoded WebCodecs export. Inspected actual enlarged Canvas frame.
+No live inference, paid requests, dependencies or model downloads. Default full context
+can cost more inference time; no latency or model-intelligence improvement is claimed.
+
+Report: docs/ai-audit/phase6-provider-led.md. Artifacts (local/gitignored):
+docs/ai-audit/artifacts/phase6-provider-led/. Logs: /tmp/phase6r-{unit,types,extra,
+browser,layout,shortcuts,build}.log. The old Phase 6 report now identifies its superseded
+default-dispatch policy. Ready for manual provider interpretation testing; no next phase
+started. Preserve all prior uncommitted work.
+
+## 2026-12-04 — Phase 6 verified: deterministic commands and truthful outcomes
+
+Owner Phase 5 results recorded: text creation passed; enlargement reported success
+without visible size change; mute passed in about 74 seconds. Confirmed application
+gap: width-only text changes passed target/no-op checks despite unchanged fontSize.
+Exact manual model payload is unavailable; no claim about its particular field choice.
+
+Added conservative whole-command compilation into existing registered native actions:
+mute/unmute, relative size/explicit text size, color, styling, static composition position,
+and source trimming. Current conversation IDs and selection resolve targets. Unknown,
+ambiguous, creative, animated and compound instructions use the existing provider path.
+Simple edits do not require a model. Observable postconditions reject wrong property
+changes; already-satisfied requests create no undo entry but retain the correct follow-up
+reference. Validation, atomic history, conflict checks and cancellation remain intact.
+
+Verified: 91 AI tests, 12 provider tests, 6 procedural tests, TypeScript and final production
+build (exit 0). Browser verified glyph enlargement (24 -> 30px font), color/style, actual
+bottom-center glyph alignment, mute/unmute with linked audio, source trim, undo/redo,
+deferred-proposal conflict rejection, cancellation and decoded WebCodecs export. Existing
+portrait/layout/animation/mute/export regression also passed. No live inference calls.
+
+Final timing: 300 deterministic test iterations median 0.169ms/p95 0.255ms, zero inference
+calls. Browser: 12 direct requests, zero provider POSTs; compilation/validation 0.11–3.85ms;
+click-to-status 42.6–235.8ms including automation. Actual media frames and export inspected.
+No new model-quality claim; complex/creative language remains provider-dependent.
+
+Report: docs/ai-audit/phase6-hybrid.md. Artifacts: docs/ai-audit/artifacts/phase6/ (ignored).
+Final availability check found the dev server stopped; restarted it and verified
+HTTP 200 at http://localhost:3000/editor. Manual prompt instructions are in the
+report. Existing Phase 5 changes and both graphics experiments preserved; no other
+project touched. Final documentation/diff and read-only server checks complete this increment.
+
+## 2026-12-04 — Phase 5 final checks complete
+
+Recovered the completed implementation and archived logs. Confirmed 79 existing AI,
+12 provider and 6 procedural tests passed, controlled browser checks passed, TypeScript
+passed and production build completed. No implementation file is newer than that build.
+Final git diff whitespace check passed. Editor and read-only model discovery both
+returned HTTP 200. No code changes, repeated benchmarks or inference calls needed.
+Ready for manual testing; cloud adapters remain mock-verified, not live verified.
+
+## 2026-12-03 — Phase 5 provider foundation verified
+
+Phase 4 live Coder 3B: rocket 46.77s rejected; animated cat 43.55s rejected;
+mechanical assembly 41.95s rejected. All failed invalid group properties; missing
+parents, self mirrors and circular mirrors also occurred. Controlled rendering is
+verified, improved live drawing quality is NOT demonstrated. Phase 4 concluded;
+no further model/drawing optimization planned in this increment.
+
+Reviewed Director and both experiment endpoints: three separate Ollama transports.
+Shared server-only provider interface now connected to Director, SVG and procedural
+routes; routing/execution preserved. Optional cloud models use existing dropdown as
+provider::model, enabled only by server credentials plus model allowlists. Ollama
+streams; first cloud adapters return buffered responses with capability metadata.
+JSON/schema modes are explicit, with conservative schema portability and existing
+local validation. No keys or model downloads. Final 12 mocked provider tests, 79 AI tests, six procedural tests, controlled browser
+regressions, TypeScript and production build pass. Existing ONNX/Browserslist build
+warnings remain. Credentials absent from browser bundles; no cloud calls or keys added.
+Development-only/local-origin API guards preserved; no hosted deployment enabled.
+Report: docs/ai-audit/phase5-providers.md. Logs: docs/ai-audit/artifacts/phase5/.
+Cloud adapters are mock-verified; real model compatibility, cost/latency and drawing
+quality remain unverified. Phase 4 live failures are recorded; no further tuning done.
+
+## 2026-12-03 — Phase 4 procedural experiment verified; manual testing ready
+
+Phase 3B live (user-reported): general 3B poor static quality 36.25s; animated cat
+rejected 93.12s. General 7B static rejected 124.43s; animated cat timed out 180s.
+Coder 3B static passed 27.16s; animated cat passed 54.15s, independent path rotation
+correct but artistic composition poor. Coder 3B is installed; new experiment default.
+
+Reviewed native drawingCompiler: centered square coordinates, parent offsets in
+square units, adaptive baked shared-pivot keyframes. Reviewed brushPath and native
+keyframe interpolation. New isolated procedural compiler reuses brushPath plus SVG
+validator. Adds parent-fraction boxes, deterministic alignment, leaf mirroring,
+named hierarchy, nested pivot transforms and normalized key motion. New page/API
+at /experiments/procedural; schema-constrained one-call generation, existing budgets.
+Main editor and SVG experiment unchanged. Controlled browser verification passed:
+procedural/native static frames match (0 differing pixels at RGB tolerance 12),
+direct/native differ by only 2 edge pixels. Actual screenshots inspected; independent
+part rotation verified while base matrix stays fixed. Page default model, pause/restart,
+invalid-scene rejection and cancellation passed with mocked generation (NO inference).
+Added adaptive rotation sampling across every key interval, including very short
+intervals; six compiler tests and TypeScript pass. Existing 79 AI tests and SVG browser
+regressions (37 rejection cases) pass. No live model calls. No token/visual superiority
+claim: input fixture 643 chars versus native 639 and direct SVG 539; static native
+comparison is not an equivalent animation benchmark. Report: docs/ai-audit/phase4-procedural.md.
+Generated evidence: docs/ai-audit/artifacts/phase4/ (existing Git ignore policy).
+Ready at http://localhost:3000/experiments/procedural; Coder 3B selected by default.
+
+## Phase 3B — validator reliability increment verified; manual retest ready
+
+Manual results: 3B flower timed out at 180s; smile 34.05s/270 tokens valid but
+visually wrong; kite 39.63s/278 tokens undeclared xlink, repeated same result.
+7B smile 108.57s/272 tokens numeric rejection; kite 60.03s/196 tokens and cat
+172.10s/558 tokens rejected for comments; cat geometry/animation targeting poor.
+Confirmed numeric bug: all attributes were scanned, so hex colors became large
+coordinates/exponents. Restricted to geometry/numeric animation values. Comments
+now removed only after valid XML parse. Undeclared xlink namespace may be repaired,
+but only redundant animation references to their immediate parent are accepted;
+external/cross-element references remain rejected. Compact prompt now guides
+composition and part-local animation. Stage diagnostics/raw+normalized views added.
+VERIFIED: 37 unsafe/invalid rejection cases, color/scientific-notation positives,
+comment normalization, constrained xlink normalization, staged diagnostics and
+actual part-local SMIL playback; controlled page checks, 79 existing tests and
+TypeScript pass. No live inference or model download; main editor unchanged.
+Coder:3b is 1.9GB Q4_K_M; estimate 4–6GB RAM headroom at 4K context, not measured.
+Only 3.5GB disk free on model filesystem; download deferred. Full results and
+limitations: docs/ai-audit/svg-experiment.md, Phase 3B section.
+
+## Phase 3 — isolated SVG/SMIL experiment ready for manual tests
+
+Phase 2 REAL user results: add yellow Welcome, enlarge, pink color and bottom
+placement passed. Animation follow-up failed native validation; repair skipped.
+Text+mute was rejected for missing mute with no document change. This confirms
+partial-plan protection, not complete model reliability. No prompt patches planned.
+
+Implemented independent /experiments/svg page, local-only Ollama endpoint, compact
+SVG prompt, strict browser XML allowlist/reconstruction and sandboxed preview.
+No editor/timeline/export integration, dependencies or live inference. VERIFIED:
+TypeScript, 79 existing AI tests, 23 SVG rejection cases, native SMIL geometry
+movement, controlled-response iframe preview/playback and unsafe-result rejection.
+Experimental page HTTP 200. Report: docs/ai-audit/svg-experiment.md. Real model
+quality/performance remains unverified; user will compare 3B and 7B manually.
+
+## 2026-12-02 — Phase 2 verification complete: ready for manual testing
 
 Latest text+mute response is unavailable in server logs; API duration 102.4s.
 Routing supports the union and native mute propagates to linked audio. Confirmed
@@ -12,8 +166,11 @@ VERIFIED: 79 tests and TypeScript pass, including the exact text+mute route,
 atomic missing-action rejection, follow-up IDs, deleted/undo/redo references,
 independent commands and bounded history. Controlled browser regression passed:
 portrait-in-landscape layout, motion, mute, undo/redo and decoded WebCodecs export.
-Final production build running. No live Qwen requests; manual interpretation
-verification remains. Report: docs/ai-audit/2026-12-02-conversation.md.
+Final production build PASSED (existing ONNX warnings); Git diff checks passed.
+Saved build log in artifacts/2026-12-02-conversation/build.log. No code regressions
+identified in final verification; no implementation changes or repeated benchmarks.
+Development server restarted; http://localhost:3000/editor returned HTTP 200.
+No live Qwen requests; manual interpretation verification remains. Report: docs/ai-audit/2026-12-02-conversation.md.
 
 ## 2026-12-02 — Focused Phase 1 conflict/latency investigation
 
