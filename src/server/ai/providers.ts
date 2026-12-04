@@ -1,0 +1,150 @@
+import 'server-only';
+import { Ollama } from "ollama";
+
+export type ProviderId = 'ollama' | 'openai' | 'anthropic' | 'gemini';
+export type ModelInfo = { name: string; size?: number; provider?: ProviderId; capabilities?: { streaming: boolean; structuredOutput: string } };
+export type GenerationInput = { model: string; messages: {role:string;content:string}[]; schema?: object; maxTokens: number; contextSize?: number };
+export type Usage = { inputTokens?: number; outputTokens?: number; loadMs?: number; promptMs?: number; generationMs?: number; wallMs: number; doneReason: string; tokensPerSecond?: number; structuredOutput?: string; requestChars?: number };
+export type GenerationEvent = { type:'delta'; text:string } | { type:'finish'; usage:Usage; truncated:boolean };
+const CLOUD = {
+  openai: { key:'OPENAI_API_KEY', models:'OPENAI_MODELS', streaming:false, structuredOutput:'json-object + schema instructions' },
+  anthropic: { key:'ANTHROPIC_API_KEY', models:'ANTHROPIC_MODELS', streaming:false, structuredOutput:'json-schema when portable; schema instructions otherwise' },
+  gemini: { key:'GEMINI_API_KEY', models:'GEMINI_MODELS', streaming:false, structuredOutput:'json-schema when portable; schema instructions otherwise' },
+} as const;
+export class ProviderError extends Error {
+  constructor(public code:string, message:string, public status=502) { super(message); this.name='ProviderError'; }
+}
+export function publicError(error:unknown):ProviderError {
+  if(error instanceof ProviderError)return error;
+  if(error instanceof Error && ['AbortError','TimeoutError'].includes(error.name))return new ProviderError('stopped','AI request cancelled or timed out.',408);
+  return new ProviderError('unavailable','The AI provider could not finish. Check its connection and server configuration.',503);
+}
+export function selection(model: string, provider?: unknown):{provider:ProviderId;model:string} {
+  const match=/^(ollama|openai|anthropic|gemini)::(.+)$/.exec(model);
+  const id=provider??match?.[1]??'ollama';
+  if(!['ollama','openai','anthropic','gemini'].includes(String(id)) || (match&&provider&&provider!==match[1]))throw new ProviderError('selection','Invalid AI provider selection.',400);
+  const name=match?.[2]??model;
+  if(!name||name.length>200||/[\r\n]/.test(name))throw new ProviderError('selection','Choose a valid model.',400);
+  return {provider:id as ProviderId,model:name};
+}
+function cloudModels(provider:Exclude<ProviderId,'ollama'>):string[] {
+  return (process.env[CLOUD[provider].models]??'').split(',').map(s=>s.trim()).filter(s=>s&&s.length<=200);
+}
+export function configuredCloudModels():ModelInfo[] {
+  return (Object.keys(CLOUD) as Exclude<ProviderId,'ollama'>[]).flatMap(provider=>process.env[CLOUD[provider].key]?.trim()?cloudModels(provider).map(model=>({name:`${provider}::${model}`,provider,capabilities:{streaming:CLOUD[provider].streaming,structuredOutput:CLOUD[provider].structuredOutput}})):[]);
+}
+// Use a deliberately small common schema subset; preserve complex app schemas in
+// instructions instead of silently stripping constraints or making a second call.
+function portableSchema(schema:object):boolean {
+  if((schema as {type?:string}).type!=='object'||JSON.stringify(schema).length>10000)return false;
+  let optional=0;
+  function check(value:unknown):boolean {
+    if(!value||typeof value!=='object'||Array.isArray(value))return false;
+    const node=value as Record<string,unknown>;
+    if(Object.keys(node).some(k=>!['type','properties','required','items','enum','additionalProperties','description'].includes(k)))return false;
+    if(node.type==='object'){
+      const props=(node.properties??{}) as Record<string,unknown>,required=(node.required??[]) as string[];
+      optional+=Object.keys(props).filter(k=>!required.includes(k)).length;
+      if(node.additionalProperties!==false||!Object.values(props).every(check))return false;
+    }
+    if(node.type==='array'&&!check(node.items))return false;
+    return optional<=24;
+  }
+  return check(schema);
+}
+const localModel=(m:{name:string;remote_host?:unknown;remote_model?:unknown})=>!m.remote_host&&!m.remote_model&&!/(?:-cloud|:cloud)$/.test(m.name);
+export interface AIProvider {
+  readonly capabilities: {streaming:boolean;structuredOutput:string};
+  list():Promise<ModelInfo[]>;
+  validate(model:string):Promise<void>;
+  generate(input:GenerationInput):AsyncGenerator<GenerationEvent>;
+  abort():void;
+}
+/** Each session owns its cancellation signal. No credentials or transports enter client modules. */
+export function createProvider(id:ProviderId, signal:AbortSignal, transport:typeof fetch=fetch):AIProvider {
+  const localAbort=new AbortController();
+  const combined=AbortSignal.any([signal,localAbort.signal]);
+  const boundedFetch:typeof fetch=(input,init)=>transport(input,{...init,signal:combined});
+  if(id==='ollama'){
+    const client=new Ollama({host:'http://127.0.0.1:11434',fetch:boundedFetch});
+    return {
+      capabilities:{streaming:true,structuredOutput:'json-schema'},
+      abort(){localAbort.abort();client.abort();},
+      async list(){const {models}=await client.list();const rows=await Promise.all(models.filter(localModel).map(async m=>(await client.show({model:m.name})).capabilities.includes('completion')?{name:m.name,size:m.size}:null));return rows.filter((m):m is {name:string;size:number}=>m!==null);},
+      async validate(model){const {models}=await client.list();if(!models.some(m=>m.name===model&&localModel(m)))throw new ProviderError('model','That local model is no longer installed. Refresh models and choose an installed model.',409);if(!(await client.show({model})).capabilities.includes('completion'))throw new ProviderError('model','Choose a text-generation model.',409);},
+      async *generate(input){
+        const start=performance.now();let complete=false;
+        const stream=await client.chat({model:input.model,messages:input.messages,format:input.schema,stream:true,keep_alive:'10m',options:{temperature:0,num_ctx:input.contextSize??8192,num_predict:input.maxTokens}});
+        for await(const chunk of stream){
+          if(chunk.message.content)yield {type:'delta',text:chunk.message.content};
+          if(chunk.done){complete=true;yield {type:'finish',truncated:chunk.done_reason==='length',usage:{wallMs:performance.now()-start,loadMs:(chunk.load_duration??0)/1e6,promptMs:(chunk.prompt_eval_duration??0)/1e6,generationMs:(chunk.eval_duration??0)/1e6,inputTokens:chunk.prompt_eval_count,outputTokens:chunk.eval_count,tokensPerSecond:chunk.eval_duration?chunk.eval_count/(chunk.eval_duration/1e9):undefined,doneReason:chunk.done_reason}};}
+        }
+        if(!complete)throw new ProviderError('incomplete','The model stream ended before completing its response.');
+      },
+    };
+  }
+  const cloudId=id;
+  const config=CLOUD[cloudId];
+  function validate(model:string){
+    if(!process.env[config.key]?.trim())throw new ProviderError('configuration',`${id} is not configured on this server.`,503);
+    if(!cloudModels(cloudId).includes(model))throw new ProviderError('model',`Choose an allowed ${id} model from the server's model list.`,409);
+  }
+  return {
+    capabilities:{streaming:config.streaming,structuredOutput:config.structuredOutput},
+    abort(){localAbort.abort();},
+    async list(){return configuredCloudModels().filter(m=>m.provider===id);},
+    async validate(model){validate(model);},
+    async *generate(input){
+      validate(input.model);combined.throwIfAborted();const started=performance.now();
+      const key=process.env[config.key]!;
+      const nativeSchema=input.schema && portableSchema(input.schema);
+      const schemaInstructions=input.schema&&!nativeSchema?`\nReturn JSON matching this schema: ${JSON.stringify(input.schema)}`:'';
+      const system=input.messages.filter(m=>m.role==='system').map(m=>m.content).join('\n');
+      const messages=input.messages.filter(m=>m.role!=='system');
+      let url:string,headers:Record<string,string>={'Content-Type':'application/json'},body:object;
+      if(id==='openai'){
+        url='https://api.openai.com/v1/chat/completions';headers.Authorization=`Bearer ${key}`;
+        // Existing union/optional schemas are not OpenAI strict-schema compatible.
+        // JSON mode plus explicit schema instructions preserves native payloads unchanged.
+        body={model:input.model,messages:input.schema?[{role:'system',content:`${system}\nReturn JSON matching this schema: ${JSON.stringify(input.schema)}`},...messages]:input.messages,max_completion_tokens:input.maxTokens,stream:false,...(input.schema?{response_format:{type:'json_object'}}:{})};
+      }else if(id==='anthropic'){
+        url='https://api.anthropic.com/v1/messages';headers['x-api-key']=key;headers['anthropic-version']='2023-06-01';
+        body={model:input.model,system:system+schemaInstructions,messages,max_tokens:input.maxTokens,stream:false,...(nativeSchema?{output_config:{format:{type:'json_schema',schema:input.schema}}}:{})};
+      }else{
+        url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(input.model)}:generateContent`;headers['x-goog-api-key']=key;
+        body={systemInstruction:{parts:[{text:system+schemaInstructions}]},contents:messages.map(m=>({role:m.role==='assistant'?'model':'user',parts:[{text:m.content}]})),generationConfig:{maxOutputTokens:input.maxTokens,...(input.schema?{responseMimeType:'application/json',...(nativeSchema?{responseJsonSchema:input.schema}:{})}:{})}};
+      }
+      let response:Response;
+      try{response=await boundedFetch(url,{method:'POST',headers,body:JSON.stringify(body),redirect:'error'});}catch(e){throw publicError(e);}
+      if(!response.ok){
+        await response.body?.cancel();
+        const status=response.status;
+        throw new ProviderError(status===429?'rate_limit':status===401||status===403?'authentication':'provider_request',`${id} request failed (HTTP ${status}). ${status===429?'Rate or quota limit reached.':status===401||status===403?'Check server credentials and model access.':'Check model and structured-output compatibility.'}`,status===429?429:502);
+      }
+      // Bound response memory; never return upstream errors, headers or credentials.
+      if(!response.body)throw new ProviderError('incomplete','Provider returned no response body.');
+      const reader=response.body.getReader(),decoder=new TextDecoder();let raw='';
+      try{while(true){const chunk=await reader.read();raw+=decoder.decode(chunk.value,{stream:!chunk.done});if(raw.length>1_000_000)throw new ProviderError('size','Provider response exceeded its size limit.');if(chunk.done)break;}}finally{await reader.cancel().catch(()=>{});reader.releaseLock();}
+      let data;try{data=JSON.parse(raw);}catch{throw new ProviderError('invalid_response','Provider returned malformed response data.');}
+      let text='',reason='',usage:Omit<Usage,'wallMs'|'doneReason'>={};
+      if(id==='openai'){
+        const choice=data.choices?.[0];reason=choice?.finish_reason;
+        if(choice?.message?.refusal||reason==='content_filter')throw new ProviderError('refused','The provider declined this request.');
+        text=choice?.message?.content;usage={inputTokens:data.usage?.prompt_tokens,outputTokens:data.usage?.completion_tokens};
+      }else if(id==='anthropic'){
+        reason=data.stop_reason;text=data.content?.filter((p:{type:string})=>p.type==='text').map((p:{text:string})=>p.text).join('');
+        usage={inputTokens:data.usage?.input_tokens,outputTokens:data.usage?.output_tokens};
+      }else{
+        const candidate=data.candidates?.[0];reason=candidate?.finishReason;
+        text=candidate?.content?.parts?.filter((p:{thought?:boolean})=>!p.thought).map((p:{text?:string})=>p.text??'').join('');
+        usage={inputTokens:data.usageMetadata?.promptTokenCount,outputTokens:data.usageMetadata?.candidatesTokenCount};
+      }
+      const truncated=['length','max_tokens','MAX_TOKENS'].includes(reason);
+      if(!truncated&&!['stop','end_turn','STOP'].includes(reason))throw new ProviderError('incomplete','Provider stopped without a complete text response.');
+      if(typeof text!=='string'||(!text.trim()&&!truncated))throw new ProviderError('empty','Provider returned no usable text.');
+      if(text.length>100000)throw new ProviderError('size','Generated response exceeded its size limit.');
+      if(text)yield {type:'delta',text};
+      yield {type:'finish',truncated,usage:{...usage,wallMs:performance.now()-started,doneReason:truncated?'length':reason,structuredOutput:!input.schema?'text':id==='openai'?'json-object':nativeSchema?'json-schema':id==='gemini'?'json + schema instructions':'schema instructions',requestChars:JSON.stringify(body).length}};
+    },
+  };
+}

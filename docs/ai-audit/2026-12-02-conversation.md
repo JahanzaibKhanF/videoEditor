@@ -64,7 +64,10 @@ is retained so editing the prompt before pressing Apply does not change its chec
   animation, mute, undo/redo, actual decoded WebCodecs export. It uses supplied model
   responses, not live Qwen inference, and verifies the native pipeline, not language
   quality. Conversation resolution is covered separately by deterministic tests.
-- Production build result is recorded below after completion.
+- Production build PASSED, confirmed from the completed /tmp/phase2-build.log;
+  copied to artifacts/2026-12-02-conversation/build.log. Existing ONNX dependency
+  warnings remain. Final Git diff whitespace checks passed. No confirmed regression
+  required a code change during final verification. Completed tests were not rerun.
 - No new real Qwen calls or latency/accuracy claims. Existing CPU latency remains.
 
 ## Limitations
@@ -107,3 +110,15 @@ use explicit layer types rather than an ambiguous `it`.
 - `PROGRESS.md`, this report and `artifacts/2026-12-02-conversation/`.
 
 All earlier uncommitted changes are preserved. Work confined to VideoEditor.
+
+Final manual-test readiness: development server restarted with `npm run dev`;
+`http://localhost:3000/editor` returned HTTP 200. Server log:
+`/tmp/videoeditor-phase2-dev.log`. No Phase 3 work or live inference was performed.
+
+## Real Qwen manual verification (user reported)
+
+Add yellow Welcome, make bigger, change to pink, move to bottom: passed.
+Animate left-to-right: rejected as invalid; automatic correction skipped to avoid
+another long wait. Text + mute: rejected for missing mute; nothing applied.
+Conversational references work in these four cases; animation interpretation and
+complete multi-step generation remain unreliable. No individual-prompt fixes made.

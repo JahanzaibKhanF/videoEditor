@@ -5,6 +5,8 @@ import ts from 'typescript';
 
 async function moduleUrl(file, replacements = {}) {
   let code = ts.transpileModule(await readFile(new URL(file, import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
+  if (code.includes('"./conversation"')) code = code.replaceAll('./conversation', await moduleUrl('../src/utils/ai/conversation.ts', {'./editorPlan': await moduleUrl('../src/utils/ai/editorPlan.ts')}));
+  if (code.includes('"./simpleCommands"')) code = code.replaceAll('./simpleCommands', await moduleUrl('../src/utils/ai/simpleCommands.ts', {'./editorPlan': await moduleUrl('../src/utils/ai/editorPlan.ts')}));
   if (code.includes('"./intentRouting"')) code = code.replaceAll("./intentRouting", await moduleUrl("../src/utils/ai/intentRouting.ts", {"./editorPlan": await moduleUrl("../src/utils/ai/editorPlan.ts")}));
   if (code.includes('"./textLayout"')) code = code.replaceAll("./textLayout", await moduleUrl("../src/utils/ai/textLayout.ts"));
   if (code.includes('"../measureText"')) code = code.replaceAll("../measureText", await moduleUrl("../src/utils/measureText.ts"));
@@ -12,6 +14,8 @@ async function moduleUrl(file, replacements = {}) {
     const limitsUrl = await moduleUrl('../src/utils/ai/directorLimits.ts');
     code = code.replaceAll('../../../../src/utils/ai/directorLimits', limitsUrl).replaceAll('./directorLimits', limitsUrl);
   }
+  if(code.includes('../../../../src/server/ai/providers')) code=code.replaceAll('../../../../src/server/ai/providers', await moduleUrl('../src/server/ai/providers.ts', replacements));
+  code=code.replace('import "server-only";', '').replace("import 'server-only';", '');
   for (const [from, to] of Object.entries(replacements)) code = code.replaceAll(from, to);
   return `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 }
@@ -183,7 +187,7 @@ test('editor instructions preserve every field without subject-specific routing'
   for(const key of Object.keys(fields))assert.ok(line.includes(key+':'),`${layer}.${key}`);
  }
  const m=editorMessages({prompt:'a new idea',canvas,totalTime:5,selectedIds:[],scene:{}});
- assert.ok(m[0].content.length<5000);assert.ok(m[0].content.includes('inspect'));
+ assert.ok(m[0].content.length<6500);assert.ok(m[0].content.includes('inspect'));
 });
 
 
@@ -324,7 +328,7 @@ test('malformed JSON passes through route to one correction before any document 
  const serialized=JSON.parse(JSON.stringify(request));
  if(!serialized.format || typeof serialized.format!=='object' || !Array.isArray(serialized.format.anyOf))throw new Error('Missing serialized schema object');
  if(!serialized.format.anyOf[0].properties.operations.items.anyOf.every(op=>op.properties.action.enum[0]==='add'))throw new Error('Schema must match the empty scene');
- calls++;if(calls===2 && !request.messages.some(m=>m.content.includes('could not be applied')))throw new Error('Missing correction');yield {message:{content:calls===1?'{"version":1,"summary":"Draft",oops}':'{"version":1,"summary":"Prepared a title.","operations":[{"action":"add","layer":"text","values":{"text":"Hello"}}]}'}};}
+ calls++;if(calls===2 && !request.messages.some(m=>m.content.includes('could not be applied')))throw new Error('Missing correction');yield {done:true,done_reason:'stop',message:{content:calls===1?'{"version":1,"summary":"Draft",oops}':'{"version":1,"summary":"Prepared a title.","operations":[{"action":"add","layer":"text","values":{"text":"Hello"}}]}'}};}
  }`).toString('base64');
  const route=await import(await moduleUrl('../app/api/ai/director/route.ts',{'"ollama"':JSON.stringify(mock),'../../../../src/utils/ai/editorProtocol':browserUrl}));
  const {LocalDirector}=await import(await moduleUrl('../src/utils/ai/localDirector.ts',{'./editorProtocol':browserUrl}));
@@ -369,7 +373,7 @@ test('development diagnostics include partial responses when a stream fails', as
 
 test('scene-constrained generation cannot invent existing targets and keeps motion after content', async () => {
  const {responseSchemaForScene,OLLAMA_RESPONSE_SCHEMA}=await import(await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}));
- const input={prompt:'edit',canvas,totalTime:5,scene:{},selectedIds:[]};
+ const input={contextPolicy:'selective',prompt:'edit',canvas,totalTime:5,scene:{},selectedIds:[]};
  const emptySchema=responseSchemaForScene(input),emptyOps=emptySchema.anyOf[0].properties.operations.items.anyOf;
  assert.ok(emptyOps.every(op=>op.properties.action.enum[0]==='add'));
  const text=emptyOps.find(op=>op.properties.layer.enum[0]==='text');
@@ -433,12 +437,13 @@ test('scene conflict check permits no-op replacements and rejects actual concurr
  assert.equal(sameEditorDocument(doc,changed),false);
  const file=new Blob(['media']);assert.equal(sameEditorDocument({file},{file:new Blob(['media'])}),false);
 });
-test('advanced text fields are available through model-chosen inspection', async () => {
+test('selective optimization keeps model-chosen inspection; complete context exposes fields immediately', async () => {
  const {responseSchemaForScene}=await import(await moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}));
- const input={prompt:'edit',canvas,totalTime:5,scene:{},selectedIds:[]};
+ const input={contextPolicy:'selective',prompt:'edit',canvas,totalTime:5,scene:{},selectedIds:[]};
  const textFields=s=>s.anyOf[0].properties.operations.items.anyOf.find(o=>o.properties.layer.enum[0]==='text').properties.values.properties;
  assert.ok(!textFields(responseSchemaForScene(input)).shadowColor);
  assert.ok(textFields(responseSchemaForScene(input,false,['text'])).shadowColor);
+ assert.ok(textFields(responseSchemaForScene({...input,contextPolicy:'complete'})).shadowColor);
 });
 
 const { compileDrawing } = await import(drawingUrl);
@@ -740,7 +745,7 @@ test('model layout requires both valid axes and rejects mixed formats; legacy an
 });
 
 const routingProtocol=()=>moduleUrl('../src/utils/ai/editorProtocol.ts',{'./drawingCompiler':drawingUrl,'./editorPlan':editorUrl}).then(url=>import(url));
-const routedInput=(prompt)=>({prompt,canvas,totalTime:10,selectedIds:['clip-1'],scene:{...sceneForModel(clipDoc(),canvas),image:[{id:'other-image',imageX:10,imageY:20,width:50,height:60}],video:[...sceneForModel(clipDoc(),canvas).video,{id:'other-video',label:'Other',x:20,width:100,height:100}]}});
+const routedInput=(prompt)=>({contextPolicy:"selective",prompt,canvas,totalTime:10,selectedIds:['clip-1'],scene:{...sceneForModel(clipDoc(),canvas),image:[{id:'other-image',imageX:10,imageY:20,width:50,height:60}],video:[...sceneForModel(clipDoc(),canvas).video,{id:'other-video',label:'Other',x:20,width:100,height:100}]}});
 const suppliedScene=p=>JSON.parse(p.messages[1].content.slice(7).split('\nRequest:')[0]);
 
 test('selective mute uses registry fields, linked audio and selected context without geometry or drawing',async()=>{
@@ -809,7 +814,7 @@ test('routing keeps numbered and quantified targets, and clarifies an empty time
  for(const prompt of ['Mute the selected video and mute Video 2','Mute all videos']){
   const p=prepareDirectorRequest(routedInput(prompt));assert.equal(p.route.mode,'selective');assert.ok(suppliedScene(p).layers.some(l=>l.id==='other-video'));
  }
- const p=prepareDirectorRequest({prompt:'Trim the video from 1 to 3 seconds',canvas,totalTime:5,scene:{},selectedIds:[]});assert.equal(p.route.mode,'clarify');assert.match(p.route.clarification,/No matching/);
+ const p=prepareDirectorRequest({contextPolicy:'selective',prompt:'Trim the video from 1 to 3 seconds',canvas,totalTime:5,scene:{},selectedIds:[]});assert.equal(p.route.mode,'clarify');assert.match(p.route.clarification,/No matching/);
 });
 
 test('conflict comparison ignores absent optional properties but protects document and media edits', async () => {
@@ -851,7 +856,7 @@ test('development telemetry is bounded and unavailable storage cannot interrupt 
 });
 
 const conversation = await import(await moduleUrl('../src/utils/ai/conversation.ts', {'./editorPlan':editorUrl}));
-const inputFor = (doc,prompt,selectedIds=[]) => ({prompt,scene:sceneForModel(doc,canvas),canvas,totalTime:doc.totalTime,selectedIds});
+const inputFor = (doc,prompt,selectedIds=[]) => ({contextPolicy:"selective",prompt,scene:sceneForModel(doc,canvas),canvas,totalTime:doc.totalTime,selectedIds});
 test('conversation follows committed IDs across text edits using current document values', () => {
  const before=clipDoc();
  let doc=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'Welcome',textColor:'#ffff00'}}]),canvas);
@@ -921,3 +926,189 @@ test('follow-up selective routing retains text layout and resolves references wi
  const bad=plan([{action:'update',layer:'video',targetId:'clip-1',values:{x:10}}]);
  assert.throws(()=>conversation.assertRequestedOutcomes(result.input,bad,after,applyPlan(after,bad,canvas)),/referenced layer/);
 });
+
+// Phase 6: deterministic compilation uses the same document, registry and executor.
+const simple = await import(await moduleUrl('../src/utils/ai/simpleCommands.ts', {'./editorPlan':editorUrl}));
+const directTextDoc = () => applyPlan(clipDoc(),plan([{action:'add',layer:'text',values:{text:'Welcome',fontSize:32,width:250,height:45,textX:100,textY:100}}]),canvas);
+function direct(doc,prompt,ids=[]){
+ const input=inputFor(doc,prompt,ids),result=simple.compileSimpleCommand(input,doc);
+ assert.equal(result.kind,'ready',result.reason);
+ const next=applyPlan(doc,result.plan,canvas);simple.assertSimpleResult(result,next);
+ conversation.assertRequestedOutcomes(input,result.plan,doc,next);
+ return {next,result};
+}
+test('simple grammar consumes the whole instruction and routes complex/negated/creative requests intact',()=>{
+ for(const prompt of ['mute selected video','Unmute the video.','Please make selected text bigger by 20%','change its color to pink','make it not bold','trim video 1 from 1 to 3 seconds'])assert.ok(simple.parseSimpleCommand(prompt),prompt);
+ for(const prompt of ['do not mute video','mute video after 2 seconds','mute video and add text','make it bigger than the image','draw a pink cat','move it left to right over 3 seconds','move it to the bottom of the selected video','trim video from 1 to 3 minutes','make the title say bigger','change its color to pink except the first word'])assert.equal(simple.parseSimpleCommand(prompt),null,prompt);
+});
+test('width-only text resize reproduces false success and observable font-size guard rejects it',async()=>{
+ const {executeEditorPlan}=await import(editorUrl),before=directTextDoc(),id=before.texts[0].id;
+ const input=inputFor(before,'make selected text bigger',[id]);
+ const wrong=plan([{action:'update',layer:'text',targetId:id,values:{width:400}}]);
+ const changed=executeEditorPlan(before,wrong,canvas);assert.equal(changed.texts[0].fontSize,32);
+ assert.throws(()=>conversation.assertRequestedOutcomes(input,wrong,before,changed),/requested size change/);
+ const {next}=direct(before,'make selected text bigger',[id]);assert.equal(next.texts[0].fontSize,40);assert.equal(before.texts[0].fontSize,32);
+});
+test('contextual direct resize respects committed ID over another selected text and uses current values after undo/redo',()=>{
+ const before=directTextDoc(),doc=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'Second',fontSize:20,width:200,textX:50,textY:50}}]),canvas);
+ const id=doc.texts[1].id,history=conversation.rememberEdit([],'Add second text',before,doc);
+ const resolved=conversation.resolveConversation(inputFor(doc,'Make it bigger',[doc.texts[0].id]),history);assert.equal(resolved.clarification,undefined);
+ const result=simple.compileSimpleCommand(resolved.input,doc);assert.equal(result.kind,'ready');assert.equal(result.plan.operations[0].targetId,id);
+ const next=applyPlan(doc,result.plan,canvas);assert.equal(next.texts[1].fontSize,25);assert.equal(next.texts[0].fontSize,32);
+ assert.ok(conversation.resolveConversation(inputFor(before,'Make it bigger'),history).clarification);
+ const restored=structuredClone(doc);assert.equal(simple.compileSimpleCommand(conversation.resolveConversation(inputFor(restored,'Make it bigger'),history).input,restored).plan.operations[0].values.fontSize,25);
+});
+test('mute and unmute include linked audio; already satisfied is distinguishable without another transaction',()=>{
+ const before=clipDoc(),{next,result}=direct(before,'Mute selected video',['clip-1']);
+ assert.equal(next.clips[0].muted,true);assert.equal(next.audio[0].muted,true);assert.equal(simple.simpleSatisfied(result,before),false);assert.equal(simple.simpleSatisfied(result,next),true);
+ const unmuted=direct(next,'Unmute the video').next;assert.equal(unmuted.audio[0].muted,false);
+ const broken=structuredClone(next);broken.audio[0].muted=false;assert.equal(simple.simpleSatisfied(result,broken),false);
+});
+test('text color, styling, explicit size and relative percentage change actual registered properties',()=>{
+ let doc=directTextDoc();const ids=[doc.texts[0].id];
+ for(const [prompt,key,value] of [['change selected text color to purple','textColor','#800080'],['make selected text bold','isBold',true],['make selected text italic','isItalic',true],['make selected text underlined','isUnderline',true],['make selected text not bold','isBold',false],['set font size of selected text to 48px','fontSize',48],['make selected text smaller by 50%','fontSize',24]]){
+  doc=direct(doc,prompt,ids).next;assert.equal(doc.texts[0][key],value);
+ }
+ assert.equal(doc.texts[0].text,'Welcome');assert.equal(doc.texts[0].textX,100);assert.equal(doc.texts[0].textY,100);
+ const satisfied=simple.compileSimpleCommand(inputFor(doc,'set font size of selected text to 24px',ids),doc);assert.equal(simple.simpleSatisfied(satisfied,doc),true);
+});
+test('direct positions use existing responsive text layout and preserve font, timing, text and ID',()=>withLayoutCanvas(()=>{
+ const before=directTextDoc(),id=before.texts[0].id;
+ const {next}=direct(before,'move selected text to the bottom',[id]);const text=next.texts[0];
+ assert.ok(text.textY>600);assert.equal(text.textX,(1280-text.width)/2);assert.equal(text.fontSize,32);assert.equal(text.id,id);assert.equal(text.startTime,before.texts[0].startTime);assert.equal(text.endTime,before.texts[0].endTime);
+}));
+test('media position changes Canvas coordinates only; resize and source trimming preserve timeline start',()=>{
+ const before=clipDoc();Object.assign(before.clips[0],{x:50,y:50,width:200,height:100,scale:1,transition:'none',startPosition:2,endPosition:12});
+ const placed=direct(before,'position selected video at the top right',['clip-1']).next;
+ assert.equal(placed.clips[0].x,1044);assert.equal(placed.clips[0].y,36);assert.equal(placed.clips[0].startPosition,2);
+ const enlarged=direct(before,'make selected video bigger by 50%',['clip-1']).next;assert.equal(enlarged.clips[0].scale,1.5);
+ const cut=direct(before,'trim selected video from 1 to 3 seconds',['clip-1']).next;assert.equal(cut.clips[0].startTime,1);assert.equal(cut.clips[0].endTime,3);assert.equal(cut.clips[0].startPosition,2);assert.equal(cut.clips[0].endPosition,4);assert.equal(cut.audio[0].endTime,4);
+});
+test('unknown, multiple or moving targets fall back; invalid size/trim rejects without touching the document',()=>{
+ const before=directTextDoc(),id=before.texts[0].id,snapshot=JSON.stringify(before);
+ const two=applyPlan(before,plan([{action:'add',layer:'text',values:{text:'Other'}}]),canvas);
+ assert.equal(simple.compileSimpleCommand(inputFor(two,'make text bigger'),two).kind,'fallback');
+ assert.equal(simple.compileSimpleCommand(inputFor(before,'make selected text bigger',[]),before).kind,'fallback');
+ for(const values of [{rotation:30},{animation:'fadeIn'},{keyframes:[{prop:'scale',keys:[{t:0,value:1},{t:2,value:2}]}]}]){
+  const moving=applyPlan(before,plan([{action:'update',layer:'text',targetId:id,values}]),canvas);assert.equal(simple.compileSimpleCommand(inputFor(moving,'make selected text bigger',[id]),moving).kind,'fallback');
+ }
+ for(const prompt of ['set font size of text to 900px','make text smaller by 110%','trim video from 5 to 3 seconds','trim video from 1 to 30 seconds'])assert.throws(()=>simple.compileSimpleCommand(inputFor(before,prompt),before));
+ assert.equal(JSON.stringify(before),snapshot);
+});
+test('direct compiler latency benchmark: 300 native validations and executions, zero inference calls',()=>{
+ const before=directTextDoc(),samples=[],originalFetch=globalThis.fetch;let calls=0;
+ try{globalThis.fetch=()=>{calls++;throw Error('Direct edits must not call a provider');};
+  for(let i=0;i<300;i++){const start=performance.now();direct(before,i%3===0?'mute video':i%3===1?'make text bigger':'change text color to pink');samples.push(performance.now()-start);}
+ }finally{globalThis.fetch=originalFetch;}
+ samples.sort((a,b)=>a-b);assert.equal(calls,0);
+ console.log('Phase6 deterministic benchmark',JSON.stringify({requests:300,inferenceCalls:calls,inferenceCallsAvoided:300,medianMs:samples[150],p95Ms:samples[285],maxMs:samples.at(-1)}));
+});
+
+test('already-satisfied color compares visual hex equivalence; geometry with clip effects goes to provider',()=>{
+ const before=directTextDoc();before.texts[0].textColor='#fff';
+ const expected=simple.compileSimpleCommand(inputFor(before,'make text white'),before);assert.equal(expected.kind,'ready');assert.equal(simple.simpleSatisfied(expected,before),true);
+ before.effects=[{id:'effect',clipId:'clip-1',type:'shake',startTime:0,endTime:2}];
+ assert.equal(simple.compileSimpleCommand(inputFor(before,'make video bigger'),before).kind,'fallback');
+});
+
+test('a model cannot claim removal of text styling by changing an unrelated field',()=>{
+ const before=directTextDoc();before.texts[0].isBold=true;
+ const wrong=plan([{action:'update',layer:'text',targetId:before.texts[0].id,values:{width:280}}]);
+ assert.throws(()=>conversation.assertRequestedOutcomes(inputFor(before,'make text not bold'),wrong,before,applyPlan(before,wrong,canvas)),/requested properties/);
+});
+
+test('already-satisfied acknowledgements update conversational reference without modifying document or admitting stale IDs',()=>{
+ const before=clipDoc(),doc=directTextDoc();doc.clips[0].muted=true;doc.audio[0].muted=true;
+ let history=conversation.rememberEdit([],'Add text',before,doc);assert.ok(history.at(-1).refs.some(r=>r.layer==='text'));
+ const snapshot=JSON.stringify(doc),result=simple.compileSimpleCommand(inputFor(doc,'mute video'),doc);assert.equal(simple.simpleSatisfied(result,doc),true);
+ history=conversation.rememberEdit(history,'mute video',doc,doc,[{id:'clip-1',layer:'video'}]);
+ const input=conversation.resolveConversation(inputFor(doc,'unmute it'),history).input;
+ const next=applyPlan(doc,simple.compileSimpleCommand(input,doc).plan,canvas);assert.equal(next.clips[0].muted,false);assert.equal(next.audio[0].muted,false);assert.equal(JSON.stringify(doc),snapshot);
+ const invalid=conversation.rememberEdit(history,'missing',doc,doc,[{id:'deleted',layer:'text'},{id:'clip-1',layer:'missing'}]);assert.deepEqual(invalid.at(-1).refs,[]);
+});
+
+// Held-out wording introduced after dispatch/context implementation; these are
+// transport/compiler tests with supplied answers, NOT live language-model evaluations.
+const {dispatchCommand}=await import(await moduleUrl('../src/utils/ai/commandDispatch.ts',{'./editorPlan':editorUrl}));
+const naturalCommands=[
+ 'The lettering feels timid; give it more presence without changing what it says.',
+ 'Could you hush the footage but leave the soundtrack alone?',
+ 'Keep just seconds two through four of the take, and park the label in the lower-right corner.',
+ 'Let that drift horizontally while it fades; leave the source cut untouched.',
+ 'I want a softer picture, a violet heading and silence from the camera recording.',
+ 'Add a dark outline to the text rather than another title.',
+ 'Match the caption to the narrow recording, then bring the picture in gradually.',
+ 'Take away the lettering we were just working on, but preserve the sound.',
+];
+test('provider is default even for shortcut wording; opt-in is explicit and never executes partial commands',()=>{
+ const doc=directTextDoc(),history=conversation.rememberEdit([],'Create title',clipDoc(),doc);
+ const base=inputFor(doc,'mute video',['clip-1']);
+ assert.equal(dispatchCommand(base,doc,history).mode,'provider');
+ assert.equal(dispatchCommand(base,doc,history,true).mode,'shortcut');
+ for(const prompt of [...naturalCommands,'mute video and make text bigger'])for(const enabled of [false,true]){
+  const input=inputFor(doc,prompt,['clip-1']),dispatch=dispatchCommand(input,doc,history,enabled);
+  assert.equal(dispatch.mode,'provider',prompt);assert.equal(dispatch.input.prompt,prompt);assert.equal(dispatch.input.contextPolicy,'complete');assert.deepEqual(dispatch.input.selectedIds,['clip-1']);assert.equal(dispatch.input.references,undefined);
+ }
+ const outside=structuredClone(doc);outside.texts[0].width=1200;
+ assert.equal(dispatchCommand(inputFor(outside,'make text bigger'),outside,history,true).mode,'provider');
+});
+test('unfamiliar wording and capability combinations see every applicable registered field without lexical gating',async()=>{
+ const {prepareDirectorRequest}=await routingProtocol(),doc=directTextDoc();
+ for(const prompt of naturalCommands){
+  const input=dispatchCommand(inputFor(doc,prompt,['clip-1']),doc,[]).input,p=prepareDirectorRequest(input);
+  assert.equal(p.metrics.contextPolicy,'complete');assert.equal(p.route.mode,'fallback');assert.equal(p.metrics.originalLayers,p.metrics.suppliedLayers);assert.ok(p.messages[1].content.endsWith(prompt));
+  const branches=p.format.anyOf[0].properties.operations.items.anyOf;
+  for(const branch of branches)if(branch.properties.values){const layer=branch.properties.layer.enum[0];assert.deepEqual(Object.keys(branch.properties.values.properties).sort(),Object.keys(FIELD_SCHEMAS[layer]).sort());}
+  for(const action of ['update','trim','split','delete','moveOnTimeline'])assert.ok(branches.some(b=>b.properties.action.enum[0]===action));
+  assert.ok(p.format.anyOf.some(b=>b.properties?.parts));assert.ok(branches.some(b=>b.properties.layer.enum[0]==='brush'&&b.properties.action.enum[0]==='add'));
+ }
+});
+test('provider conversation is bounded, keeps original wording and actual selection, and marks deleted/undone targets',async()=>{
+ const doc=directTextDoc(),id=doc.texts[0].id;
+ let history=[];for(let i=0;i<8;i++)history.push({prompt:'Private instructions '.repeat(60),refs:[{id,layer:'text'}]});
+ const input=conversation.providerConversation(inputFor(doc,'It could be a little more prominent.',['clip-1']),history);
+ assert.equal(input.prompt,'It could be a little more prominent.');assert.deepEqual(input.selectedIds,['clip-1']);assert.equal(input.references,undefined);assert.equal(input.conversation.length,3);assert.ok(input.conversation.every(t=>t.prompt.length===300&&t.refs[0].available));
+ const missing=conversation.providerConversation(inputFor(clipDoc(),'Return that to its earlier size.'),history);assert.equal(missing.conversation.at(-1).refs[0].available,false);
+ const restored=conversation.providerConversation(inputFor(structuredClone(doc),'Return that to its earlier size.'),history);assert.equal(restored.conversation.at(-1).refs[0].available,true);
+ // Re-check supplied history status against the current document, not the client's claim.
+ const {prepareDirectorRequest}=await routingProtocol();missing.conversation.at(-1).refs[0].available=true;
+ assert.equal(suppliedScene(prepareDirectorRequest(missing)).recentConversation.at(-1).refs[0].available,false);
+ const ambiguous=[{prompt:'Create two items',refs:[{id,layer:'text'},{id:'clip-1',layer:'video'}]}];
+ const dispatch=dispatchCommand(inputFor(doc,'Make it bigger'),doc,ambiguous,true);assert.equal(dispatch.mode,'provider');assert.equal(dispatch.input.conversation.at(-1).refs.length,2);
+});
+test('one mocked provider call receives unfamiliar follow-up intact and applies current referenced layer',async()=>{
+ const {LocalDirector}=await localDirectorModule(),originalFetch=globalThis.fetch,doc=directTextDoc(),id=doc.texts[0].id;
+ const history=conversation.rememberEdit([],'Create a title',clipDoc(),doc);
+ const prompt='The lettering feels timid; give it more presence without changing what it says.';
+ const input=dispatchCommand(inputFor(doc,prompt,['clip-1']),doc,history).input;let calls=0;
+ try{
+  globalThis.fetch=async(url,options)=>{calls++;const request=JSON.parse(options.body);assert.equal(request.model,'openai::test-model');assert.equal(request.input.prompt,prompt);assert.equal(request.input.conversation[0].refs[0].id,id);assert.deepEqual(request.input.selectedIds,['clip-1']);
+   return new Response(JSON.stringify({type:'result',text:JSON.stringify(plan([{action:'update',layer:'text',targetId:id,values:{fontSize:48,width:375,height:68}}]))})+'\n');};
+  const generated=await new LocalDirector().generate({...input,model:'openai::test-model'},new AbortController().signal,()=>{},p=>applyPlan(doc,p,canvas));
+  const next=applyPlan(doc,generated,canvas);conversation.assertRequestedOutcomes(input,generated,doc,next);assert.equal(next.texts[0].fontSize,48);assert.equal(next.texts[0].text,'Welcome');assert.equal(doc.texts[0].fontSize,32);assert.equal(calls,1);
+ }finally{globalThis.fetch=originalFetch;}
+});
+test('unfamiliar multi-step native response combines trim, grade, audio and layout atomically',()=>withLayoutCanvas(()=>{
+ const doc=directTextDoc(),id=doc.texts[0].id;
+ const prompt='Keep just seconds two through four of the take, soften its colors, hush the camera recording, and tuck the label into the lower-right corner.';
+ const input=dispatchCommand(inputFor(doc,prompt,['clip-1']),doc,[]).input;
+ const response=JSON.stringify({mode:'edit',version:1,summary:'Prepared the requested edits.',operations:[
+  {action:'trim',layer:'video',targetId:'clip-1',sourceStart:2,sourceEnd:4},
+  {action:'update',layer:'video',targetId:'clip-1',values:{muted:true,colorAdjustments:{brightness:1,contrast:.9,saturation:.8,temperature:0}}},
+  {action:'update',layer:'text',targetId:id,values:{fontSize:32},layout:{relativeTo:'canvas',vertical:'bottom',horizontal:'right'}},
+ ]});
+ const generated=parseEditorResponse(response,canvas),next=applyPlan(doc,generated,canvas);conversation.assertRequestedOutcomes(input,generated,doc,next);
+ assert.equal(next.clips[0].startTime,2);assert.equal(next.clips[0].endTime,4);assert.equal(next.clips[0].startPosition,0);assert.equal(next.audio[0].muted,true);assert.equal(next.clips[0].colorAdjustments.saturation,.8);assert.ok(next.texts[0].textX>900&&next.texts[0].textY>600);assert.equal(doc.clips[0].startTime,0);
+ const invalid=structuredClone(generated);invalid.operations.push({action:'update',layer:'video',targetId:'missing',values:{muted:true}});assert.throws(()=>applyPlan(doc,invalid,canvas));assert.equal(doc.clips[0].muted,undefined);
+}));
+test('provider plans are not constrained by shortcut margins, static boxes or unspecified resize amounts',()=>withLayoutCanvas(()=>{
+ const doc=directTextDoc(),id=doc.texts[0].id,history=conversation.rememberEdit([],'Add text',clipDoc(),doc);
+ const larger=plan([{action:'update',layer:'text',targetId:id,values:{fontSize:48}}]);
+ const input=conversation.providerConversation(inputFor(doc,'Make it bigger',['clip-1']),history);
+ conversation.assertRequestedOutcomes(input,larger,doc,applyPlan(doc,larger,canvas));
+ const wrong=plan([{action:'update',layer:'text',targetId:id,values:{width:400}}]);assert.throws(()=>conversation.assertRequestedOutcomes(input,wrong,doc,applyPlan(doc,wrong,canvas)),/requested size change/);
+ const positioned=plan([{action:'update',layer:'text',targetId:id,values:{fontSize:32},layout:{relativeTo:'canvas',anchor:'bottom-center',margin:.12}}]);
+ conversation.assertRequestedOutcomes({...input,prompt:'Move text to the bottom'},positioned,doc,applyPlan(doc,positioned,canvas));
+ const styled=plan([{action:'update',layer:'text',targetId:id,values:{strokeColor:'#000000',strokeWidth:3}}]);
+ conversation.assertRequestedOutcomes({...input,prompt:'Add a dark outline to the text rather than another title.'},styled,doc,applyPlan(doc,styled,canvas));
+}));

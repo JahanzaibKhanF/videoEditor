@@ -1,3 +1,4 @@
+import { assertSimpleOutcome } from "./simpleCommands";
 import { sameEditorDocument, type EditorDocument, type EditorPlan } from "./editorPlan";
 import type { DirectorInput } from "./editorProtocol";
 
@@ -6,8 +7,8 @@ export const CONVERSATION_LIMIT = 6;
 const collections = { video: "clips", image: "images", text: "texts", audio: "audio", shape: "shapes", brush: "brushes", blur: "blurs" } as const;
 const withoutLiterals = (s: string) => s.replace(/"[^"\n]*"|'[^'\n]*'|“[^”\n]*”/g, " ");
 
-/** Store only committed targets, never draft IDs or prior geometry. */
-export function rememberEdit(history: ConversationTurn[], prompt: string, before: EditorDocument, after: EditorDocument): ConversationTurn[] {
+/** Store committed or confirmed-already-satisfied targets, never draft IDs or prior geometry. */
+export function rememberEdit(history: ConversationTurn[], prompt: string, before: EditorDocument, after: EditorDocument, confirmedRefs: ConversationTurn["refs"] = []): ConversationTurn[] {
   const refs: ConversationTurn["refs"] = [];
   for (const [layer, field] of Object.entries(collections)) {
     for (const row of after[field as typeof collections[keyof typeof collections]]) {
@@ -15,9 +16,28 @@ export function rememberEdit(history: ConversationTurn[], prompt: string, before
       if (!old || !sameEditorDocument(old, row)) refs.push({ id: row.id, layer });
     }
   }
+  // An already-satisfied request still establishes a conversational subject.
+  // Validate against current state; this records no document edit or undo entry.
+  if (!refs.length) for (const ref of confirmedRefs) {
+    const field = collections[ref.layer as keyof typeof collections];
+    if (field && after[field].some(row => row.id === ref.id) && !refs.some(r => r.id === ref.id && r.layer === ref.layer)) refs.push(ref);
+  }
   // Linked audio changes are part of the video edit, not a second conversational subject.
   const primary = refs.filter(ref => ref.layer !== "audio" || !after.audio.some(a => a.id === ref.id && refs.some(r => r.layer === "video" && r.id === a.clipId)));
   return [...history.slice(-(CONVERSATION_LIMIT - 1)), { prompt: prompt.slice(0, 500), refs: primary.slice(0, 32) }];
+}
+
+/** General provider context is independent of phrasing. Retain only three recent
+ * turns, bounded text and stable references; never send historical property values.
+ * Missing IDs remain marked missing so a model cannot silently pick an older target.
+ * No rewriting or synthetic selection is applied to the provider's original input. */
+export function providerConversation(input: DirectorInput, history: ConversationTurn[]): DirectorInput {
+  const current = Object.entries(input.scene).flatMap(([layer, rows]) => rows.map(row => ({layer, id: String(row.id)})));
+  return { ...input, contextPolicy: "complete", conversation: history.slice(-3).map(turn => ({
+    prompt: turn.prompt.slice(0,300), refs: turn.refs.slice(0,12).map(ref => ({ ...ref,
+      available: current.some(row => row.id === ref.id && row.layer === ref.layer),
+    })),
+  })) };
 }
 
 /** No model call: resolve only explicit anaphora; independent requests stay untouched.
@@ -44,7 +64,7 @@ export function resolveConversation(input: DirectorInput, history: ConversationT
  * Check final native state, so an already satisfied request need not add a fake op. */
 export function assertRequestedOutcomes(input: DirectorInput, plan: EditorPlan, before: EditorDocument, after: EditorDocument): void {
   const words = withoutLiterals(input.prompt).toLowerCase();
-  if (/\b(not|don't|except|unless|instead)\b/.test(words)) return;
+  if (/\b(not|don't|except|unless|instead)\b/.test(words)) { assertSimpleOutcome(input, before, after); return; }
   const mute = /\b(unmute|mute)\b/.exec(words);
   if (mute && new Set(words.match(/\b(?:unmute|mute)\b/g)).size === 1) {
     const mentionedVideo = /\b(video|clip)\b/.test(words);
@@ -60,8 +80,9 @@ export function assertRequestedOutcomes(input: DirectorInput, plan: EditorPlan, 
       if (!satisfied) throw new Error(`Incomplete edit: the requested ${mute[1]} was not included. Nothing was applied. Please try again.`);
     }
   }
-  if (/\b(add|create|insert|write)\b/.test(words) && /\b(text|title)\b/.test(words) && !plan.operations.some(op => op.action === "add" && op.layer === "text")) throw new Error("Incomplete edit: the requested text was not included. Nothing was applied.");
+  if (/\b(add|create|insert|write)\b/.test(words) && /\b(text|title)\b/.test(words) && !plan.operations.some(op => op.layer === "text" && ["add", "update"].includes(op.action))) throw new Error("Incomplete edit: the requested text was not included. Nothing was applied.");
   for (const ref of input.references ?? []) {
     if (!plan.operations.some(op => op.targetId === ref.id)) throw new Error("Incomplete edit: the referenced layer was not edited. Nothing was applied.");
   }
+  assertSimpleOutcome(input, before, after);
 }
